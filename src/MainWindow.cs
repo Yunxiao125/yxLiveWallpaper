@@ -16,7 +16,7 @@ namespace YxLiveWallpaper
 {
     public class MainWindow : Window
     {
-        public const string AppVersion = "3.3.0";
+        public const string AppVersion = "3.4.0";
         private readonly AppConfig _cfg;
         private readonly WallpaperManager _wall;
         private readonly LockManager _lock;
@@ -36,8 +36,9 @@ namespace YxLiveWallpaper
         private readonly CheckBox _mutedCheck = new CheckBox();
         private readonly Slider _volSlider = new Slider();
         private readonly CheckBox _autoStartCheck = new CheckBox();
+        private Button _pickWallBtn;
+        private readonly CheckBox _wallAutoConvCheck = new CheckBox();
         private readonly ComboBox _convertFmtBox = new ComboBox();
-        private Button _convertPickBtn;
         private Button _convertCurBtn;
         private readonly TextBlock _convertStatText = new TextBlock();
         private readonly Slider _scrimSlider = new Slider();
@@ -46,6 +47,11 @@ namespace YxLiveWallpaper
 
         private readonly TextBlock _lockPathText = new TextBlock();
         private readonly PreviewSlot _lockPreview;
+        private Button _pickLockBtn;
+        private readonly CheckBox _lockAutoConvCheck = new CheckBox();
+        private readonly ComboBox _lockConvertFmtBox = new ComboBox();
+        private Button _lockConvertCurBtn;
+        private readonly TextBlock _lockConvertStatText = new TextBlock();
         private readonly ComboBox _lockFitBox = new ComboBox();
         private readonly CheckBox _lockMutedCheck = new CheckBox();
         private readonly Slider _lockVolSlider = new Slider();
@@ -450,13 +456,13 @@ namespace YxLiveWallpaper
             // 1. Desktop Wallpaper card (separate media + preview + controls)
             var wallPanel = new StackPanel();
             var wallTopBtns = new WrapPanel();
-            var pickBtn = MakeBtn("选择壁纸 MP4 / 图片…", true);
-            pickBtn.Click += (s, e) => PickWallpaperMedia();
+            _pickWallBtn = MakeBtn("选择壁纸 MP4 / 图片…", true);
+            _pickWallBtn.Click += (s, e) => PickWallpaperMedia();
             var applyBtn = MakeBtn("应用为桌面壁纸", true);
             applyBtn.Click += (s, e) => ApplyWallpaper();
             var stopBtn = MakeBtn("停止壁纸", false);
             stopBtn.Click += (s, e) => { _cfg.WallActive = false; ConfigStore.Save(_cfg); _wall.Stop(); Tip("已停止桌面壁纸"); };
-            wallTopBtns.Children.Add(pickBtn);
+            wallTopBtns.Children.Add(_pickWallBtn);
             wallTopBtns.Children.Add(applyBtn);
             wallTopBtns.Children.Add(stopBtn);
             wallPanel.Children.Add(wallTopBtns);
@@ -510,28 +516,21 @@ namespace YxLiveWallpaper
             playRow.Children.Add(_autoStartCheck);
             wallPanel.Children.Add(playRow);
 
-            // Convert to original-quality WebM / HD GIF / WebP -> ~\yxLiveWallpaper\wallpapers
+            // Convert to original-quality WebM / HD GIF / WebP -> <exe目录>\wallpapers (directly on pick or manual)
             var convRow = new WrapPanel { Margin = new Thickness(0, 12, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-            convRow.Children.Add(MakeLabel("转码保存格式 "));
-            _convertFmtBox.Width = 122;
-            _convertFmtBox.Items.Add(new ComboBoxItem { Content = "原画 WebM", Tag = "webm" });
-            _convertFmtBox.Items.Add(new ComboBoxItem { Content = "高清 GIF", Tag = "gif" });
-            _convertFmtBox.Items.Add(new ComboBoxItem { Content = "超清 WebP", Tag = "webp" });
-            _convertFmtBox.Margin = new Thickness(0, 0, 10, 0);
-            _convertFmtBox.SelectionChanged += (s, e) =>
-            {
-                if (_syncingUi) return;
-                _cfg.VideoConvertFormat = GetSelectedFit(_convertFmtBox, "webm");
-                ConfigStore.Save(_cfg);
-            };
+            _wallAutoConvCheck.Content = "选择视频后自动转码设为壁纸";
+            _wallAutoConvCheck.VerticalAlignment = VerticalAlignment.Center;
+            _wallAutoConvCheck.Margin = new Thickness(0, 0, 12, 0);
+            _wallAutoConvCheck.Checked += (s, e) => { if (!_syncingUi) { _cfg.WallAutoConvert = true; ConfigStore.Save(_cfg); } };
+            _wallAutoConvCheck.Unchecked += (s, e) => { if (!_syncingUi) { _cfg.WallAutoConvert = false; ConfigStore.Save(_cfg); } };
+            convRow.Children.Add(_wallAutoConvCheck);
+
+            convRow.Children.Add(MakeLabel("目标格式 "));
+            InitConvertFormatBox(_convertFmtBox, fmt => { _cfg.VideoConvertFormat = fmt; ConfigStore.Save(_cfg); });
             convRow.Children.Add(_convertFmtBox);
 
-            _convertPickBtn = MakeBtn("🎬 选择视频转码保存…", true);
-            _convertPickBtn.Click += (s, e) => PickAndConvertVideo();
-            convRow.Children.Add(_convertPickBtn);
-
-            _convertCurBtn = MakeBtn("转码当前壁纸视频", false);
-            _convertCurBtn.Click += (s, e) => ConvertCurrentVideo();
+            _convertCurBtn = MakeBtn("立即转码当前壁纸", false);
+            _convertCurBtn.Click += (s, e) => ConvertCurrentMedia("wallpaper");
             convRow.Children.Add(_convertCurBtn);
 
             var openWpDirBtn = MakeBtn("📂 打开 wallpapers", false);
@@ -576,19 +575,46 @@ namespace YxLiveWallpaper
             scrimRow.Children.Add(_scrimValText);
             wallPanel.Children.Add(scrimRow);
 
-            wallPanel.Children.Add(MakeHint("转码输出目录：~\\yxLiveWallpaper\\wallpapers；遮罩默认 0%（原画无遮挡），可实时调节桌面与锁屏暗化浓度。"));
+            wallPanel.Children.Add(MakeHint("勾选“选择视频后自动转码设为壁纸”后，点击上方选择 MP4 会自动转存至程序同级 wallpapers 目录并应用；遮罩默认 0%。"));
             stack.Children.Add(MakeCard("桌面壁纸（独立媒体）", wallPanel));
 
             // 2. Dynamic Lock Screen card (separate media + preview + controls)
             var lockPanel = new StackPanel();
             var lockMediaBtns = new WrapPanel();
-            var pickLockBtn = MakeBtn("选择锁屏 MP4 / 图片…", true);
-            pickLockBtn.Click += (s, e) => PickLockMedia();
+            _pickLockBtn = MakeBtn("选择锁屏 MP4 / 图片…", true);
+            _pickLockBtn.Click += (s, e) => PickLockMedia();
             var copyWallBtn = MakeBtn("使用与壁纸相同媒体", false);
             copyWallBtn.Click += (s, e) => CopyWallpaperToLock();
-            lockMediaBtns.Children.Add(pickLockBtn);
+            lockMediaBtns.Children.Add(_pickLockBtn);
             lockMediaBtns.Children.Add(copyWallBtn);
             lockPanel.Children.Add(lockMediaBtns);
+
+            var lockConvRow = new WrapPanel { Margin = new Thickness(0, 8, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            _lockAutoConvCheck.Content = "选择视频后自动转码设为锁屏";
+            _lockAutoConvCheck.VerticalAlignment = VerticalAlignment.Center;
+            _lockAutoConvCheck.Margin = new Thickness(0, 0, 12, 0);
+            _lockAutoConvCheck.Checked += (s, e) => { if (!_syncingUi) { _cfg.LockAutoConvert = true; ConfigStore.Save(_cfg); } };
+            _lockAutoConvCheck.Unchecked += (s, e) => { if (!_syncingUi) { _cfg.LockAutoConvert = false; ConfigStore.Save(_cfg); } };
+            lockConvRow.Children.Add(_lockAutoConvCheck);
+
+            lockConvRow.Children.Add(MakeLabel("目标格式 "));
+            InitConvertFormatBox(_lockConvertFmtBox, fmt => { _cfg.LockConvertFormat = fmt; ConfigStore.Save(_cfg); });
+            lockConvRow.Children.Add(_lockConvertFmtBox);
+
+            _lockConvertCurBtn = MakeBtn("立即转码当前锁屏", false);
+            _lockConvertCurBtn.Click += (s, e) => ConvertCurrentMedia("lock");
+            lockConvRow.Children.Add(_lockConvertCurBtn);
+
+            var openLockWpDirBtn = MakeBtn("📂 打开 wallpapers", false);
+            openLockWpDirBtn.Click += (s, e) => OpenWallpapersFolder();
+            lockConvRow.Children.Add(openLockWpDirBtn);
+            lockPanel.Children.Add(lockConvRow);
+
+            _lockConvertStatText.FontSize = 12;
+            _lockConvertStatText.Margin = new Thickness(0, 4, 0, 0);
+            _lockConvertStatText.TextWrapping = TextWrapping.Wrap;
+            _lockConvertStatText.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+            lockPanel.Children.Add(_lockConvertStatText);
 
             _lockPathText.FontSize = 12;
             _lockPathText.Margin = new Thickness(0, 6, 0, 8);
@@ -1165,11 +1191,22 @@ namespace YxLiveWallpaper
                 Filter = "视频与图片|*.mp4;*.webm;*.mkv;*.mov;*.m4v;*.avi;*.wmv;*.flv;*.ts;*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp|所有文件|*.*"
             };
             if (dlg.ShowDialog() != true) return;
+            string mediaType = MediaKinds.Detect(dlg.FileName);
+            if (mediaType == "video" && _cfg.WallAutoConvert != false)
+            {
+                RunVideoConvert(dlg.FileName, "wallpaper");
+                return;
+            }
             _cfg.File = dlg.FileName;
-            _cfg.MediaType = MediaKinds.Detect(_cfg.File);
+            _cfg.MediaType = mediaType;
+            CollectInputs();
+            _cfg.WallActive = true;
+            RecordHistory("wallpaper", _cfg.File, _cfg.MediaType, _cfg.Fit, _cfg.Muted, _cfg.Volume, _cfg.Autostart);
             ConfigStore.Save(_cfg);
+            _wall.Start(_cfg);
             SyncUiFromConfig();
             _preview.StartPreview();
+            Tip("已选择并应用壁纸媒体");
         }
 
         private void PickLockMedia()
@@ -1179,8 +1216,14 @@ namespace YxLiveWallpaper
                 Filter = "视频与图片|*.mp4;*.webm;*.mkv;*.mov;*.m4v;*.avi;*.wmv;*.flv;*.ts;*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp|所有文件|*.*"
             };
             if (dlg.ShowDialog() != true) return;
+            string mediaType = MediaKinds.Detect(dlg.FileName);
+            if (mediaType == "video" && _cfg.LockAutoConvert != false)
+            {
+                RunVideoConvert(dlg.FileName, "lock");
+                return;
+            }
             _cfg.LockFile = dlg.FileName;
-            _cfg.LockMediaType = MediaKinds.Detect(_cfg.LockFile);
+            _cfg.LockMediaType = mediaType;
             CollectInputs();
             RecordHistory("lock", _cfg.LockFile, _cfg.EffectiveLockMediaType, _cfg.EffectiveLockFit, _cfg.LockMuted, _cfg.LockVolume, _cfg.Autostart);
             ConfigStore.Save(_cfg);
@@ -1393,7 +1436,10 @@ namespace YxLiveWallpaper
             _mutedCheck.IsChecked = _cfg.Muted;
             _volSlider.Value = _cfg.Volume;
             _autoStartCheck.IsChecked = _cfg.Autostart;
+            _wallAutoConvCheck.IsChecked = _cfg.WallAutoConvert != false;
             SelectFitItem(_convertFmtBox, string.IsNullOrEmpty(_cfg.VideoConvertFormat) ? "webm" : _cfg.VideoConvertFormat);
+            _lockAutoConvCheck.IsChecked = _cfg.LockAutoConvert != false;
+            SelectFitItem(_lockConvertFmtBox, string.IsNullOrEmpty(_cfg.LockConvertFormat) ? "webm" : _cfg.LockConvertFormat);
             SyncScrimUi();
             _preview.SetSource(_cfg.File, _cfg.MediaType);
 
@@ -1449,65 +1495,95 @@ namespace YxLiveWallpaper
             catch { Tip("无法打开 wallpapers 目录"); }
         }
 
-        private void PickAndConvertVideo()
+        private void InitConvertFormatBox(ComboBox box, Action<string> onChanged)
         {
-            var dlg = new Microsoft.Win32.OpenFileDialog
+            box.Width = 114;
+            box.Items.Add(new ComboBoxItem { Content = "原画 WebM", Tag = "webm" });
+            box.Items.Add(new ComboBoxItem { Content = "高清 GIF", Tag = "gif" });
+            box.Items.Add(new ComboBoxItem { Content = "超清 WebP", Tag = "webp" });
+            box.Margin = new Thickness(0, 0, 10, 0);
+            box.SelectionChanged += (s, e) =>
             {
-                Filter = "视频文件|*.mp4;*.webm;*.mkv;*.mov;*.m4v;*.avi;*.wmv;*.flv;*.ts|所有文件|*.*"
+                if (_syncingUi) return;
+                onChanged(GetSelectedFit(box, "webm"));
             };
-            if (dlg.ShowDialog() != true) return;
-            RunVideoConvert(dlg.FileName);
         }
 
-        private void ConvertCurrentVideo()
+        private void ConvertCurrentMedia(string target)
         {
-            if (string.IsNullOrEmpty(_cfg.File) || !File.Exists(_cfg.File) || _cfg.MediaType != "video")
+            bool isLock = target == "lock";
+            string src = isLock ? _cfg.EffectiveLockFile : _cfg.File;
+            string mt = isLock ? _cfg.EffectiveLockMediaType : _cfg.MediaType;
+            if (string.IsNullOrEmpty(src) || !File.Exists(src) || mt != "video")
             {
-                Tip("当前壁纸不是有效的本地视频文件");
+                Tip(isLock ? "当前锁屏媒体不是有效的本地视频" : "当前壁纸不是有效的本地视频文件");
                 return;
             }
-            RunVideoConvert(_cfg.File);
+            RunVideoConvert(src, target);
         }
 
-        private void RunVideoConvert(string srcPath)
+        private void RunVideoConvert(string srcPath, string target)
         {
-            string fmt = GetSelectedFit(_convertFmtBox, "webm");
-            _cfg.VideoConvertFormat = fmt;
+            bool isLock = target == "lock";
+            ComboBox fmtBox = isLock ? _lockConvertFmtBox : _convertFmtBox;
+            TextBlock statText = isLock ? _lockConvertStatText : _convertStatText;
+            string fmt = GetSelectedFit(fmtBox, "webm");
+            if (isLock) _cfg.LockConvertFormat = fmt;
+            else _cfg.VideoConvertFormat = fmt;
             ConfigStore.Save(_cfg);
 
-            _convertPickBtn.IsEnabled = false;
+            _pickWallBtn.IsEnabled = false;
             _convertCurBtn.IsEnabled = false;
-            _convertStatText.Text = "正在定位 ffmpeg 并准备转码…";
+            _pickLockBtn.IsEnabled = false;
+            _lockConvertCurBtn.IsEnabled = false;
+            statText.Text = "正在定位 ffmpeg 并准备转码…";
 
             VideoConverter.ConvertAsync(srcPath, fmt, ConfigStore.ConvertedWallpapersDir, msg =>
             {
-                Dispatcher.BeginInvoke(new Action(() => _convertStatText.Text = msg));
+                Dispatcher.BeginInvoke(new Action(() => statText.Text = msg));
             }).ContinueWith(t =>
             {
                 Dispatcher.BeginInvoke(new Action(() =>
                 {
-                    _convertPickBtn.IsEnabled = true;
+                    _pickWallBtn.IsEnabled = true;
                     _convertCurBtn.IsEnabled = true;
+                    _pickLockBtn.IsEnabled = true;
+                    _lockConvertCurBtn.IsEnabled = true;
                     if (t.IsFaulted)
                     {
                         var ex = t.Exception != null ? t.Exception.GetBaseException() : null;
                         string err = ex != null ? ex.Message : "转码失败";
-                        _convertStatText.Text = "转码失败：" + err;
+                        statText.Text = "转码失败：" + err;
                         Tip("转码失败：" + err);
                         return;
                     }
+
                     var res = t.Result;
-                    _cfg.File = res.OutputPath;
-                    _cfg.MediaType = MediaKinds.Detect(res.OutputPath);
                     CollectInputs();
-                    _cfg.WallActive = true;
-                    RecordHistory("wallpaper", _cfg.File, _cfg.MediaType, _cfg.Fit, _cfg.Muted, _cfg.Volume, _cfg.Autostart);
-                    ConfigStore.Save(_cfg);
-                    _wall.Start(_cfg);
-                    SyncUiFromConfig();
+                    string outType = MediaKinds.Detect(res.OutputPath);
+                    if (isLock)
+                    {
+                        _cfg.LockFile = res.OutputPath;
+                        _cfg.LockMediaType = outType;
+                        RecordHistory("lock", _cfg.LockFile, _cfg.EffectiveLockMediaType, _cfg.EffectiveLockFit, _cfg.LockMuted, _cfg.LockVolume, _cfg.Autostart);
+                        ConfigStore.Save(_cfg);
+                        SyncUiFromConfig();
+                        _lockPreview.StartPreview();
+                    }
+                    else
+                    {
+                        _cfg.File = res.OutputPath;
+                        _cfg.MediaType = outType;
+                        _cfg.WallActive = true;
+                        RecordHistory("wallpaper", _cfg.File, _cfg.MediaType, _cfg.Fit, _cfg.Muted, _cfg.Volume, _cfg.Autostart);
+                        ConfigStore.Save(_cfg);
+                        _wall.Start(_cfg);
+                        SyncUiFromConfig();
+                        _preview.StartPreview();
+                    }
                     string info = string.Format("已保存 {0}（{1:F2} MB）至 {2}", res.FileName, res.SizeBytes / 1048576.0, res.OutputPath);
-                    _convertStatText.Text = info;
-                    Tip("已转换并设为桌面壁纸：" + res.FileName);
+                    statText.Text = info;
+                    Tip((isLock ? "已转码并设为动态锁屏：" : "已转码并设为桌面壁纸：") + res.FileName);
                 }));
             });
         }

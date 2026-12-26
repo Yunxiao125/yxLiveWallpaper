@@ -327,19 +327,45 @@ namespace YxLiveWallpaper
                 throw new InvalidOperationException("未找到 ffmpeg，请确认 yunxiao 环境、PATH 或 DownKyi 中存在 ffmpeg.exe");
 
             string targetDir = string.IsNullOrEmpty(outputDir) ? ConfigStore.ConvertedWallpapersDir : outputDir;
-            Directory.CreateDirectory(targetDir);
+            try
+            {
+                Directory.CreateDirectory(targetDir);
+                string probe = Path.Combine(targetDir, ".write_test_" + Process.GetCurrentProcess().Id);
+                File.WriteAllText(probe, "");
+                File.Delete(probe);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                targetDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "yxLiveWallpaper", "wallpapers");
+                Directory.CreateDirectory(targetDir);
+            }
 
             string rawStem = Path.GetFileNameWithoutExtension(srcPath) ?? "live_wallpaper";
             string safeStem = Regex.Replace(rawStem, @"[^a-zA-Z0-9\u4e00-\u9fa5_-]+", "_").Trim('_');
             if (safeStem.Length > 52) safeStem = safeStem.Substring(0, 52);
             if (string.IsNullOrEmpty(safeStem)) safeStem = "live_wallpaper";
             string outFileName = safeStem + "." + fmt;
+            string finalPath = Path.Combine(targetDir, outFileName);
+            long limitBytes = (fmt == "gif") ? MaxGifBytes : MaxWallpaperBytes;
+
+            // Already in target wallpapers folder with desired format and size
+            if (string.Equals(Path.GetFullPath(srcPath), Path.GetFullPath(finalPath), StringComparison.OrdinalIgnoreCase)
+                && new FileInfo(srcPath).Length <= limitBytes)
+            {
+                return new ConvertResult
+                {
+                    OutputPath = finalPath,
+                    FileName = outFileName,
+                    Format = fmt,
+                    SizeBytes = new FileInfo(srcPath).Length,
+                    FfmpegPath = bin,
+                };
+            }
 
             string tempWork = Path.Combine(Path.GetTempPath(), "yx_conv_" + Guid.NewGuid().ToString("N").Substring(0, 8));
             Directory.CreateDirectory(tempWork);
             string tempOut = Path.Combine(tempWork, outFileName);
 
-            long limitBytes = (fmt == "gif") ? MaxGifBytes : MaxWallpaperBytes;
             try
             {
                 string srcExt = Path.GetExtension(srcPath).ToLowerInvariant();
@@ -373,7 +399,6 @@ namespace YxLiveWallpaper
                 if (outSize > limitBytes)
                     throw new InvalidOperationException(string.Format("转换后 {0} 大小为 {1:F1} MB，超过 {2} MB 上限", fmt.ToUpperInvariant(), outSize / 1048576.0, limitBytes / 1048576L));
 
-                string finalPath = Path.Combine(targetDir, outFileName);
                 if (File.Exists(finalPath)) File.Delete(finalPath);
                 try { File.Move(tempOut, finalPath); }
                 catch { File.Copy(tempOut, finalPath, true); }

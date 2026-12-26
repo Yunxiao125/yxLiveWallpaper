@@ -24,6 +24,9 @@ namespace YxLiveWallpaper
         public string Fit { get; set; }
         public double WallScrim { get; set; }
         public string VideoConvertFormat { get; set; }
+        public bool? WallAutoConvert { get; set; }
+        public string LockConvertFormat { get; set; }
+        public bool? LockAutoConvert { get; set; }
         public bool Muted { get; set; }
         public double Volume { get; set; }
         public bool Autostart { get; set; }
@@ -36,6 +39,9 @@ namespace YxLiveWallpaper
         public string Fit { get; set; }
         public double WallScrim { get; set; }
         public string VideoConvertFormat { get; set; }
+        public bool? WallAutoConvert { get; set; }
+        public string LockConvertFormat { get; set; }
+        public bool? LockAutoConvert { get; set; }
         public bool Muted { get; set; }
         public double Volume { get; set; }
         public bool Autostart { get; set; }
@@ -178,7 +184,7 @@ namespace YxLiveWallpaper
             {
                 string env = Environment.GetEnvironmentVariable("YX_WALLPAPERS_DIR");
                 if (!string.IsNullOrEmpty(env)) return env;
-                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "yxLiveWallpaper", "wallpapers");
+                return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "wallpapers");
             }
         }
 
@@ -192,6 +198,9 @@ namespace YxLiveWallpaper
             if (double.IsNaN(cfg.WallScrim) || cfg.WallScrim < 0) cfg.WallScrim = 0;
             if (cfg.WallScrim > 0.90) cfg.WallScrim = 0.90;
             if (string.IsNullOrEmpty(cfg.VideoConvertFormat)) cfg.VideoConvertFormat = "webm";
+            if (cfg.WallAutoConvert == null) cfg.WallAutoConvert = true;
+            if (string.IsNullOrEmpty(cfg.LockConvertFormat)) cfg.LockConvertFormat = "webm";
+            if (cfg.LockAutoConvert == null) cfg.LockAutoConvert = true;
             if (string.IsNullOrEmpty(cfg.LockFit)) cfg.LockFit = "cover";
             if (string.IsNullOrEmpty(cfg.Theme)) cfg.Theme = "bombarda";
             if (string.IsNullOrEmpty(cfg.FontKey)) cfg.FontKey = "brush";
