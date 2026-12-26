@@ -66,6 +66,7 @@ namespace YxLiveWallpaper
         public string CustomTextColor { get; set; }
         public string CustomLogoPath { get; set; }
         public string ShortcutVersion { get; set; }
+        public bool TrayHidden { get; set; }
         public List<string> Musics { get; set; }
         public double MusicVolume { get; set; }
         public bool MusicOn { get; set; }

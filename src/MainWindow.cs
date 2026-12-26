@@ -16,7 +16,7 @@ namespace YxLiveWallpaper
 {
     public class MainWindow : Window
     {
-        public const string AppVersion = "3.4.0";
+        public const string AppVersion = "3.4.1";
         private readonly AppConfig _cfg;
         private readonly WallpaperManager _wall;
         private readonly LockManager _lock;
@@ -66,6 +66,7 @@ namespace YxLiveWallpaper
         private readonly ComboBox _hotkeyBox = new ComboBox();
         private readonly TextBlock _hotkeyStat = new TextBlock();
         private Button _nowLockBtn;
+        private Button _trayVisBtn;
         private Forms.ToolStripMenuItem _trayLockItem;
 
         private IntPtr _kbHook = IntPtr.Zero;
@@ -293,17 +294,34 @@ namespace YxLiveWallpaper
             menu.Items.Add("音乐：上一曲", null, (s, e) => _music.PlayPrev(_cfg));
             menu.Items.Add("音乐：下一曲", null, (s, e) => _music.PlayNext(_cfg));
             menu.Items.Add(new Forms.ToolStripSeparator());
+            menu.Items.Add("隐藏托盘图标", null, (s, e) => SetTrayVisible(false));
             menu.Items.Add("退出", null, (s, e) => QuitApp());
 
             var ni = new Forms.NotifyIcon
             {
                 Text = "yxLiveWallpaper v" + AppVersion,
-                Visible = true,
+                Visible = !_cfg.TrayHidden,
                 ContextMenuStrip = menu,
                 Icon = System.Drawing.SystemIcons.Application,
             };
             ni.DoubleClick += (s, e) => ShowPanel();
             return ni;
+        }
+
+        private void SetTrayVisible(bool visible)
+        {
+            _cfg.TrayHidden = !visible;
+            if (_tray != null) _tray.Visible = visible;
+            ConfigStore.Save(_cfg);
+            SyncTrayBtnUi();
+            Tip(visible ? "已显示托盘图标" : "已隐藏托盘图标，双击桌面快捷方式可随时打开面板");
+        }
+
+        private void SyncTrayBtnUi()
+        {
+            if (_trayVisBtn == null) return;
+            _trayVisBtn.Content = _cfg.TrayHidden ? "恢复托盘图标" : "隐藏托盘";
+            UpdateChipVisual(_trayVisBtn, _cfg.TrayHidden);
         }
 
         public void ShowPanel()
@@ -376,6 +394,12 @@ namespace YxLiveWallpaper
             _tabLook.Click += (s, e) => SwitchPage(false);
             tabs.Children.Add(_tabMods);
             tabs.Children.Add(_tabLook);
+            _trayVisBtn = MakeChip("隐藏托盘");
+            _trayVisBtn.Padding = new Thickness(12, 5, 12, 5);
+            _trayVisBtn.Margin = new Thickness(10, 0, 0, 0);
+            _trayVisBtn.Click += (s, e) => SetTrayVisible(_cfg.TrayHidden);
+            SyncTrayBtnUi();
+            tabs.Children.Add(_trayVisBtn);
             Grid.SetColumn(tabs, 1);
             barGrid.Children.Add(tabs);
 
@@ -1462,6 +1486,7 @@ namespace YxLiveWallpaper
             SyncMusicUi();
             SyncHistoryUi();
             SyncAppearanceChips();
+            SyncTrayBtnUi();
             _syncingUi = false;
         }
 
