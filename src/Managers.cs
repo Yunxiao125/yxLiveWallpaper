@@ -1,0 +1,1004 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Effects;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Forms = System.Windows.Forms;
+
+namespace YxLiveWallpaper
+{
+    public class WallpaperForm : Forms.Form
+    {
+        public readonly System.Drawing.Rectangle PhysBounds;
+        private readonly MpvPlayer _mpv = new MpvPlayer();
+        private System.Drawing.Image _img;
+        private Forms.Timer _gifTimer;
+        private string _curFile = "";
+        private string _curMediaType = "";
+        private string _curImgFile = "";
+        private string _fit = "cover";
+
+        public string CurrentFile { get { return _curFile; } }
+        public string CurrentMediaType { get { return _curMediaType; } }
+        public bool IsVideoReady { get { return _curMediaType != "video" || _mpv.IsFrameReady(); } }
+        public void SetPaused(bool paused) { _mpv.SetPause(paused); }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override Forms.CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= Win32.WS_EX_TOOLWINDOW | Win32.WS_EX_NOACTIVATE;
+                return cp;
+            }
+        }
+
+        public WallpaperForm(System.Drawing.Rectangle physBounds)
+        {
+            PhysBounds = physBounds;
+            FormBorderStyle = Forms.FormBorderStyle.None;
+            ShowInTaskbar = false;
+            BackColor = System.Drawing.Color.Black;
+            StartPosition = Forms.FormStartPosition.Manual;
+            Location = new System.Drawing.Point(-32000, -32000);
+            Size = new System.Drawing.Size(1, 1);
+            SetStyle(Forms.ControlStyles.AllPaintingInWmPaint | Forms.ControlStyles.UserPaint | Forms.ControlStyles.OptimizedDoubleBuffer, true);
+        }
+
+        public bool ShowAndAttach()
+        {
+            // Must call Form.Show() BEFORE AttachToWorkerW; otherwise SetVisibleCore
+            // detaches the TopLevel form back into WinForms's hidden ParkingWindow.
+            if (!Visible) Show();
+            return Win32.AttachToWorkerW(Handle, PhysBounds);
+        }
+
+        public void ApplyMedia(string file, string mediaType, string fit, bool muted, double volume)
+        {
+            _curFile = file ?? "";
+            _curMediaType = mediaType ?? "";
+            _fit = string.IsNullOrEmpty(fit) ? "cover" : fit;
+            if (mediaType == "video")
+            {
+                ClearImage();
+                _mpv.Start(Handle, file, _fit, muted, volume);
+                return;
+            }
+
+            if (!string.Equals(_curImgFile, file, StringComparison.OrdinalIgnoreCase) || _img == null)
+            {
+                System.Drawing.Image nextImg = null;
+                Forms.Timer nextTimer = null;
+                try
+                {
+                    byte[] bytes = File.ReadAllBytes(file);
+                    var ms = new MemoryStream(bytes);
+                    nextImg = System.Drawing.Image.FromStream(ms);
+                    if (System.Drawing.ImageAnimator.CanAnimate(nextImg))
+                    {
+                        System.Drawing.ImageAnimator.Animate(nextImg, (s, e) => { });
+                        nextTimer = new Forms.Timer { Interval = 33 };
+                        nextTimer.Tick += (s, e) => { try { System.Drawing.ImageAnimator.UpdateFrames(_img); Invalidate(); } catch { } };
+                        nextTimer.Start();
+                    }
+                }
+                catch { if (nextImg != null) nextImg.Dispose(); nextImg = null; }
+                ClearImage();
+                _img = nextImg;
+                _gifTimer = nextTimer;
+                _curImgFile = _img != null ? file : "";
+            }
+            Invalidate();
+            Update();
+            _mpv.Stop();
+        }
+
+        protected override void OnPaintBackground(Forms.PaintEventArgs e)
+        {
+            if (_img == null && _mpv.IsAlive) return;
+            base.OnPaintBackground(e);
+        }
+
+        protected override void OnPaint(Forms.PaintEventArgs e)
+        {
+            if (_img == null)
+            {
+                if (!_mpv.IsAlive) e.Graphics.Clear(System.Drawing.Color.Black);
+                return;
+            }
+            e.Graphics.Clear(System.Drawing.Color.Black);
+            e.Graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+            int cw = ClientSize.Width, ch = ClientSize.Height;
+            int iw = Math.Max(1, _img.Width), ih = Math.Max(1, _img.Height);
+            if (_fit == "fill")
+            {
+                e.Graphics.DrawImage(_img, 0, 0, cw, ch);
+                return;
+            }
+            double scale = (_fit == "contain")
+                ? Math.Min((double)cw / iw, (double)ch / ih)
+                : Math.Max((double)cw / iw, (double)ch / ih);
+            float dw = (float)(iw * scale), dh = (float)(ih * scale);
+            e.Graphics.DrawImage(_img, (cw - dw) / 2f, (ch - dh) / 2f, dw, dh);
+        }
+
+        private void ClearImage()
+        {
+            if (_gifTimer != null) { _gifTimer.Stop(); _gifTimer.Dispose(); _gifTimer = null; }
+            if (_img != null)
+            {
+                try { System.Drawing.ImageAnimator.StopAnimate(_img, (s, e) => { }); } catch { }
+                _img.Dispose();
+                _img = null;
+            }
+            _curImgFile = "";
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) ClearImage();
+            base.Dispose(disposing);
+            if (disposing) _mpv.Dispose();
+        }
+    }
+
+    public class WallpaperManager
+    {
+        private readonly List<WallpaperForm> _wins = new List<WallpaperForm>();
+        private readonly List<WallpaperForm> _retiringWins = new List<WallpaperForm>();
+        private DispatcherTimer _swapTimer;
+
+        public bool IsRunning { get { return _wins.Count > 0; } }
+
+        public bool AreVideosReady()
+        {
+            if (_wins.Count == 0) return true;
+            foreach (var w in _wins)
+            {
+                if (!w.IsDisposed && !w.IsVideoReady) return false;
+            }
+            return true;
+        }
+
+        public void Start(AppConfig cfg)
+        {
+            if (string.IsNullOrEmpty(cfg.File) || !File.Exists(cfg.File))
+            {
+                Stop();
+                return;
+            }
+
+            var screens = Forms.Screen.AllScreens;
+            bool sameSource = _wins.Count == screens.Length;
+            if (sameSource)
+            {
+                for (int i = 0; i < screens.Length; i++)
+                {
+                    var w = _wins[i];
+                    if (w.IsDisposed
+                        || !string.Equals(w.CurrentFile, cfg.File, StringComparison.OrdinalIgnoreCase)
+                        || !string.Equals(w.CurrentMediaType, cfg.MediaType, StringComparison.OrdinalIgnoreCase)
+                        || !w.ShowAndAttach())
+                    {
+                        sameSource = false;
+                        break;
+                    }
+                }
+            }
+            if (sameSource)
+            {
+                foreach (var w in _wins)
+                    w.ApplyMedia(cfg.File, cfg.MediaType, cfg.Fit, cfg.Muted, cfg.Volume);
+                return;
+            }
+
+            // Keep existing wallpaper visible in front inside WorkerW while new wallpaper renders behind it
+            FlushRetiring();
+            if (_wins.Count > 0)
+            {
+                foreach (var ow in _wins)
+                {
+                    if (!ow.IsDisposed) ow.SetPaused(true);
+                    _retiringWins.Add(ow);
+                }
+                _wins.Clear();
+            }
+
+            for (int i = 0; i < screens.Length; i++)
+            {
+                var scr = screens[i];
+                var w = new WallpaperForm(scr.Bounds);
+                _wins.Add(w);
+                w.ShowAndAttach();
+                if (_retiringWins.Count > 0)
+                {
+                    var coverWin = _retiringWins[Math.Min(i, _retiringWins.Count - 1)];
+                    if (!coverWin.IsDisposed && coverWin.IsHandleCreated)
+                    {
+                        Win32.SetWindowPos(w.Handle, coverWin.Handle, 0, 0, 0, 0,
+                            Win32.SWP_NOACTIVATE | Win32.SWP_SHOWWINDOW | Win32.SWP_NOMOVE | Win32.SWP_NOSIZE);
+                    }
+                }
+                w.ApplyMedia(cfg.File, cfg.MediaType, cfg.Fit, cfg.Muted, cfg.Volume);
+            }
+
+            if (_retiringWins.Count > 0)
+            {
+                if (cfg.MediaType != "video")
+                {
+                    FlushRetiring();
+                    Win32.TrimProcessMemory();
+                }
+                else
+                {
+                    var started = DateTime.UtcNow;
+                    _swapTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
+                    _swapTimer.Tick += (s, e) =>
+                    {
+                        if (AreVideosReady() || (DateTime.UtcNow - started).TotalMilliseconds >= 900)
+                        {
+                            FlushRetiring();
+                            Win32.TrimProcessMemory();
+                        }
+                    };
+                    _swapTimer.Start();
+                }
+            }
+        }
+
+        private void FlushRetiring()
+        {
+            if (_swapTimer != null)
+            {
+                _swapTimer.Stop();
+                _swapTimer = null;
+            }
+            foreach (var w in _retiringWins)
+            {
+                try { w.Close(); w.Dispose(); } catch { }
+            }
+            _retiringWins.Clear();
+        }
+
+        public void SuspendForLock()
+        {
+            Stop();
+            Win32.TrimProcessMemory();
+        }
+
+        public void ResumeAfterLock(AppConfig cfg)
+        {
+            if (!cfg.WallActive || string.IsNullOrEmpty(cfg.File) || !File.Exists(cfg.File)) return;
+            Start(cfg);
+        }
+
+        public void Stop()
+        {
+            FlushRetiring();
+            foreach (var w in _wins)
+            {
+                try { w.Close(); w.Dispose(); } catch { }
+            }
+            _wins.Clear();
+        }
+    }
+
+    public class LockBgForm : Forms.Form
+    {
+        private readonly MpvPlayer _mpv = new MpvPlayer();
+        private readonly System.Drawing.Rectangle _physBounds;
+
+        public bool IsVideoReady { get { return _mpv.IsFrameReady(); } }
+        public void SetPaused(bool paused) { _mpv.SetPause(paused); }
+
+        public LockBgForm(System.Drawing.Rectangle physBounds, AppConfig cfg)
+        {
+            _physBounds = physBounds;
+            FormBorderStyle = Forms.FormBorderStyle.None;
+            ShowInTaskbar = false;
+            TopMost = true;
+            BackColor = System.Drawing.Color.Black;
+            Opacity = 0.01;
+            StartPosition = Forms.FormStartPosition.Manual;
+            Bounds = physBounds;
+            Shown += (s, e) =>
+            {
+                Win32.SetWindowPos(Handle, new IntPtr(-1), _physBounds.X, _physBounds.Y, _physBounds.Width, _physBounds.Height, Win32.SWP_NOACTIVATE | 0x0040);
+                _mpv.Start(Handle, cfg.EffectiveLockFile, cfg.EffectiveLockFit, cfg.LockMuted, cfg.LockVolume);
+            };
+        }
+
+        protected override bool ShowWithoutActivation
+        {
+            get { return true; }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            // Destroy native HWND BEFORE killing mpv so the black Form never flashes on screen.
+            base.Dispose(disposing);
+            if (disposing) _mpv.Dispose();
+        }
+    }
+
+    public class LockScreenWindow : Window
+    {
+        public readonly MediaCanvas Canvas;
+        private readonly bool _overlayOnly;
+        private readonly Image _posterImg;
+        private readonly GlowTextControl _clock = new GlowTextControl("", 108, FontWeights.Bold, 1.0);
+        private readonly GlowTextControl _date = new GlowTextControl("", 24, FontWeights.SemiBold, 0.7);
+        private readonly GlowTextControl _weather = new GlowTextControl("", 20, FontWeights.SemiBold, 0.65);
+        private readonly PasswordBox _pinBox = new PasswordBox();
+        private readonly TextBlock _msg = new TextBlock();
+        private readonly DispatcherTimer _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        private readonly System.Drawing.Rectangle _physBounds;
+        private readonly AppConfig _cfg;
+        private readonly DateTime _openedAt = DateTime.UtcNow;
+        private Point? _firstMouse;
+        private bool _allowClose;
+
+        public event Action<string> UnlockRequested;
+
+        public LockScreenWindow(System.Drawing.Rectangle physBounds, AppConfig cfg, bool overlayOnly)
+        {
+            _physBounds = physBounds;
+            _cfg = cfg;
+            _overlayOnly = overlayOnly;
+            WindowStyle = WindowStyle.None;
+            ResizeMode = ResizeMode.NoResize;
+            ShowInTaskbar = false;
+            Topmost = true;
+            Opacity = 0;
+            if (overlayOnly)
+            {
+                AllowsTransparency = true;
+                Background = new SolidColorBrush(Color.FromArgb(48, 0, 0, 0));
+            }
+            else
+            {
+                Background = Brushes.Black;
+                Canvas = new MediaCanvas();
+            }
+            ContentRendered += (s, e) => { Opacity = 1; };
+            FontFamily = ThemeManager.BuildFontFamily(cfg.FontKey);
+
+            var root = new Grid();
+            if (Canvas != null)
+            {
+                root.Children.Add(Canvas);
+                root.Children.Add(new Border { Background = new SolidColorBrush(Color.FromArgb(52, 0, 0, 0)) });
+            }
+            else
+            {
+                _posterImg = new Image { Stretch = MediaCanvas.ToStretch(cfg.EffectiveLockFit), IsHitTestVisible = false };
+                RenderOptions.SetBitmapScalingMode(_posterImg, BitmapScalingMode.HighQuality);
+                try
+                {
+                    var thumb = Win32.GetThumbnail(cfg.EffectiveLockFile, Math.Max(640, physBounds.Width), Math.Max(360, physBounds.Height));
+                    if (thumb != null) _posterImg.Source = thumb;
+                }
+                catch { }
+                if (_posterImg.Source == null)
+                {
+                    root.Background = new SolidColorBrush(Color.FromRgb(16, 20, 30));
+                }
+                root.Children.Add(_posterImg);
+                root.Children.Add(new Border { Background = new SolidColorBrush(Color.FromArgb(48, 0, 0, 0)), IsHitTestVisible = false });
+            }
+
+            var center = new StackPanel
+            {
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center,
+            };
+
+            var pal = ThemeManager.GetPalette(cfg.Theme);
+            ThemeManager.Palette fp = null;
+            bool isPreset = !string.IsNullOrEmpty(cfg.CustomTextColor) && ThemeManager.Palettes.TryGetValue(cfg.CustomTextColor, out fp);
+            Color customC = Colors.White;
+            bool hasCustom = !isPreset && ThemeManager.TryParseColor(cfg.CustomTextColor, out customC);
+            var activePal = isPreset ? fp : pal;
+            var titleBrush = new SolidColorBrush(hasCustom ? customC : activePal.TitleCore); titleBrush.Freeze();
+            var accentBrush = new SolidColorBrush(hasCustom ? customC : activePal.Accent); accentBrush.Freeze();
+            var mutedBrush = new SolidColorBrush(hasCustom ? Color.FromArgb(200, customC.R, customC.G, customC.B) : activePal.Muted); mutedBrush.Freeze();
+            var borderBrush = new SolidColorBrush(hasCustom ? customC : activePal.BorderStrong); borderBrush.Freeze();
+
+            _clock.SetThemeAndFont(cfg.Theme, cfg.FontKey, cfg.CustomTextColor);
+            _clock.HorizontalAlignment = HorizontalAlignment.Center;
+
+            _date.SetThemeAndFont(cfg.Theme, cfg.FontKey, cfg.CustomTextColor);
+            _date.HorizontalAlignment = HorizontalAlignment.Center;
+            _date.Margin = new Thickness(0, 6, 0, 6);
+
+            _weather.SetThemeAndFont(cfg.Theme, cfg.FontKey, cfg.CustomTextColor);
+            _weather.HorizontalAlignment = HorizontalAlignment.Center;
+            _weather.Margin = new Thickness(0, 0, 0, 20);
+            if (!cfg.ShowWeather) _weather.Visibility = Visibility.Collapsed;
+
+            center.Children.Add(_clock);
+            center.Children.Add(_date);
+            center.Children.Add(_weather);
+
+            bool hasPin = !string.IsNullOrEmpty(cfg.Pin);
+            if (hasPin)
+            {
+                _pinBox.Width = 240;
+                _pinBox.FontSize = 18;
+                _pinBox.Padding = new Thickness(12, 8, 12, 8);
+                _pinBox.HorizontalContentAlignment = HorizontalAlignment.Center;
+                _pinBox.Background = new SolidColorBrush(Color.FromArgb(145, 0, 0, 0));
+                _pinBox.Foreground = titleBrush;
+                _pinBox.CaretBrush = accentBrush;
+                _pinBox.BorderBrush = borderBrush;
+                _pinBox.BorderThickness = new Thickness(1);
+                _pinBox.KeyDown += (s, e) =>
+                {
+                    if (e.Key == System.Windows.Input.Key.Enter)
+                    {
+                        if (UnlockRequested != null) UnlockRequested(_pinBox.Password);
+                    }
+                };
+                center.Children.Add(_pinBox);
+
+                var hint = new TextBlock
+                {
+                    Text = "输入 PIN 解锁，回车确认",
+                    Foreground = mutedBrush,
+                    FontSize = 13,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Margin = new Thickness(0, 8, 0, 0),
+                };
+                center.Children.Add(hint);
+
+                _msg.Foreground = new SolidColorBrush(Color.FromRgb(255, 145, 145));
+                _msg.FontSize = 14;
+                _msg.HorizontalAlignment = HorizontalAlignment.Center;
+                _msg.Margin = new Thickness(0, 6, 0, 0);
+                center.Children.Add(_msg);
+            }
+            else
+            {
+                var tip = new TextBlock
+                {
+                    Text = "点击屏幕或按任意键解锁",
+                    Foreground = mutedBrush,
+                    FontSize = 14,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                };
+                center.Children.Add(tip);
+            }
+
+            root.Children.Add(center);
+            Content = root;
+
+            SourceInitialized += (s, e) =>
+            {
+                var hwnd = new WindowInteropHelper(this).Handle;
+                Win32.SetWindowPos(hwnd, new IntPtr(-1), _physBounds.X, _physBounds.Y, _physBounds.Width, _physBounds.Height, 0x0040);
+            };
+            Loaded += (s, e) =>
+            {
+                if (!_overlayOnly && Canvas != null)
+                    Canvas.SetMedia(cfg.EffectiveLockFile, cfg.EffectiveLockMediaType, cfg.EffectiveLockFit, cfg.LockMuted, cfg.LockVolume);
+                UpdateClock();
+                if (cfg.ShowWeather)
+                {
+                    _weather.Text = string.IsNullOrEmpty(cfg.WeatherText) ? "正在获取天气…" : cfg.WeatherText;
+                    if (WeatherHelper.IsStale(cfg))
+                    {
+                        WeatherHelper.FetchAsync(cfg).ContinueWith(t =>
+                        {
+                            if (!string.IsNullOrEmpty(t.Result))
+                                Dispatcher.BeginInvoke(new Action(() => _weather.Text = t.Result));
+                            else if (_weather.Text == "正在获取天气…")
+                                Dispatcher.BeginInvoke(new Action(() => _weather.Text = ""));
+                        });
+                    }
+                }
+                _timer.Tick += (ts, te) => UpdateClock();
+                _timer.Start();
+                Activate();
+                if (hasPin) _pinBox.Focus();
+                if (_overlayOnly)
+                {
+                    var topGuard = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
+                    topGuard.Tick += (ts, te) =>
+                    {
+                        topGuard.Stop();
+                        var hwnd = new WindowInteropHelper(this).Handle;
+                        if (hwnd != IntPtr.Zero)
+                            Win32.SetWindowPos(hwnd, new IntPtr(-1), _physBounds.X, _physBounds.Y, _physBounds.Width, _physBounds.Height, 0x0040);
+                        Activate();
+                        if (hasPin) _pinBox.Focus();
+                    };
+                    topGuard.Start();
+                }
+            };
+
+            PreviewKeyDown += (s, e) =>
+            {
+                if (!hasPin)
+                {
+                    if (e.Key == System.Windows.Input.Key.Escape || (DateTime.UtcNow - _openedAt).TotalMilliseconds > 500)
+                    {
+                        if (UnlockRequested != null) UnlockRequested("");
+                    }
+                }
+            };
+            MouseDown += (s, e) =>
+            {
+                if (!hasPin && (DateTime.UtcNow - _openedAt).TotalMilliseconds > 500)
+                {
+                    if (UnlockRequested != null) UnlockRequested("");
+                }
+                else if (hasPin) _pinBox.Focus();
+            };
+            MouseMove += (s, e) =>
+            {
+                if (hasPin || (DateTime.UtcNow - _openedAt).TotalMilliseconds <= 500) return;
+                var pt = e.GetPosition(this);
+                if (_firstMouse == null) { _firstMouse = pt; return; }
+                if (Math.Abs(pt.X - _firstMouse.Value.X) + Math.Abs(pt.Y - _firstMouse.Value.Y) > 28)
+                {
+                    if (UnlockRequested != null) UnlockRequested("");
+                }
+            };
+
+            Closing += (s, e) =>
+            {
+                if (hasPin && !_allowClose) e.Cancel = true;
+                else
+                {
+                    _timer.Stop();
+                    if (Canvas != null) Canvas.Dispose();
+                }
+            };
+        }
+
+        private void UpdateClock()
+        {
+            var now = DateTime.Now;
+            _clock.Text = now.ToString("HH:mm");
+            string d = now.ToString("M月d日 dddd");
+            if (_cfg.ShowLunar)
+            {
+                string lunar = LunarHelper.FormatLunar(now);
+                if (!string.IsNullOrEmpty(lunar)) d += " · " + lunar;
+            }
+            _date.Text = d;
+        }
+
+        public void ShowPinError()
+        {
+            _msg.Text = "PIN 错误";
+            _pinBox.Clear();
+            _pinBox.Focus();
+        }
+
+        public void HidePoster()
+        {
+            if (_posterImg != null) _posterImg.Visibility = Visibility.Collapsed;
+            var root = Content as Grid;
+            if (root != null && _overlayOnly) root.Background = Brushes.Transparent;
+        }
+
+        public void ForceClose()
+        {
+            _allowClose = true;
+            Close();
+        }
+    }
+
+    public class LockManager
+    {
+        private readonly List<LockBgForm> _bgs = new List<LockBgForm>();
+        private readonly List<LockScreenWindow> _wins = new List<LockScreenWindow>();
+        private readonly WallpaperManager _wall;
+        private DispatcherTimer _lockReadyTimer;
+        private DispatcherTimer _unlockTimer;
+        private bool _isUnlocking;
+        private DateTime _lastUnlockAt = DateTime.MinValue;
+
+        public event Action Locking;
+
+        public bool IsLocked { get { return _wins.Count > 0; } }
+        public bool CanAutoTrigger { get { return !IsLocked && (DateTime.UtcNow - _lastUnlockAt).TotalSeconds > 5; } }
+
+        public LockManager(WallpaperManager wall) { _wall = wall; }
+
+        private void StopTransitionTimers()
+        {
+            if (_lockReadyTimer != null) { _lockReadyTimer.Stop(); _lockReadyTimer = null; }
+            if (_unlockTimer != null) { _unlockTimer.Stop(); _unlockTimer = null; }
+        }
+
+        public bool Show(AppConfig cfg)
+        {
+            string lockFile = cfg.EffectiveLockFile;
+            if (string.IsNullOrEmpty(lockFile) || !File.Exists(lockFile)) return false;
+            Hide(cfg, resumeWall: false);
+            _isUnlocking = false;
+            if (Locking != null) Locking();
+
+            bool isVideo = cfg.EffectiveLockMediaType == "video";
+            foreach (var scr in Forms.Screen.AllScreens)
+            {
+                var w = new LockScreenWindow(scr.Bounds, cfg, isVideo);
+                w.UnlockRequested += pin => TryUnlock(pin, cfg);
+                LockBgForm bg = null;
+                if (isVideo)
+                {
+                    bg = new LockBgForm(scr.Bounds, cfg);
+                    _bgs.Add(bg);
+                    bg.Show();
+                    new WindowInteropHelper(w).Owner = bg.Handle;
+                }
+                _wins.Add(w);
+                w.Show();
+                w.UpdateLayout();
+                w.Activate();
+                if (bg != null)
+                {
+                    var overlayHwnd = new WindowInteropHelper(w).Handle;
+                    Win32.SetWindowPos(bg.Handle, overlayHwnd, scr.Bounds.X, scr.Bounds.Y, scr.Bounds.Width, scr.Bounds.Height, Win32.SWP_NOACTIVATE);
+                }
+            }
+
+            if (!isVideo)
+            {
+                _wall.SuspendForLock();
+                return true;
+            }
+
+            var started = DateTime.UtcNow;
+            _lockReadyTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(35) };
+            _lockReadyTimer.Tick += (s, e) =>
+            {
+                bool allReady = true;
+                foreach (var bg in _bgs)
+                {
+                    if (!bg.IsDisposed && !bg.IsVideoReady) { allReady = false; break; }
+                }
+                if (allReady || (DateTime.UtcNow - started).TotalMilliseconds >= 900)
+                {
+                    _lockReadyTimer.Stop();
+                    _lockReadyTimer = null;
+                    foreach (var bg in _bgs)
+                    {
+                        if (!bg.IsDisposed) bg.Opacity = 1.0;
+                    }
+                    foreach (var w in _wins) w.HidePoster();
+                    _wall.SuspendForLock();
+                }
+            };
+            _lockReadyTimer.Start();
+            return true;
+        }
+
+        public bool TryUnlock(string pin, AppConfig cfg)
+        {
+            if (_isUnlocking) return true;
+            if (string.IsNullOrEmpty(cfg.Pin) || pin == cfg.Pin)
+            {
+                Hide(cfg, resumeWall: true);
+                return true;
+            }
+            foreach (var w in _wins) w.ShowPinError();
+            return false;
+        }
+
+        public void Hide(AppConfig cfg, bool resumeWall = true)
+        {
+            StopTransitionTimers();
+            _lastUnlockAt = DateTime.UtcNow;
+
+            bool needVideoWait = resumeWall
+                && cfg.WallActive
+                && !string.IsNullOrEmpty(cfg.File)
+                && File.Exists(cfg.File)
+                && _wins.Count > 0;
+
+            if (needVideoWait && cfg.MediaType == "video")
+            {
+                _isUnlocking = true;
+                foreach (var bg in _bgs)
+                {
+                    if (!bg.IsDisposed) bg.SetPaused(true);
+                }
+                _wall.ResumeAfterLock(cfg);
+                var started = DateTime.UtcNow;
+                _unlockTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
+                _unlockTimer.Tick += (s, e) =>
+                {
+                    if (_wall.AreVideosReady() || (DateTime.UtcNow - started).TotalMilliseconds >= 900)
+                    {
+                        CloseLockWindows();
+                    }
+                };
+                _unlockTimer.Start();
+                return;
+            }
+
+            if (needVideoWait)
+            {
+                _wall.ResumeAfterLock(cfg);
+            }
+            CloseLockWindows();
+        }
+
+        private void CloseLockWindows()
+        {
+            StopTransitionTimers();
+            _isUnlocking = false;
+            _lastUnlockAt = DateTime.UtcNow;
+            foreach (var bg in _bgs)
+            {
+                try { if (!bg.IsDisposed) bg.Opacity = 0.01; } catch { }
+            }
+            foreach (var w in _wins)
+            {
+                try { w.ForceClose(); } catch { }
+            }
+            _wins.Clear();
+            foreach (var bg in _bgs)
+            {
+                try { bg.Close(); bg.Dispose(); } catch { }
+            }
+            _bgs.Clear();
+            System.Threading.Tasks.Task.Delay(120).ContinueWith(_ => Win32.TrimProcessMemory());
+        }
+    }
+
+    public class MusicManager
+    {
+        private readonly MediaPlayer _player = new MediaPlayer();
+        private readonly Random _rng = new Random();
+        private readonly List<int> _playHistory = new List<int>();
+        private List<string> _tracks = new List<string>();
+        private int _index;
+        private bool _playing;
+        private int _failStreak;
+        private string _mode = "list";
+
+        public event Action TrackChanged;
+
+        public string CurrentTrack
+        {
+            get { return (_tracks.Count > 0 && _index >= 0 && _index < _tracks.Count) ? _tracks[_index] : ""; }
+        }
+
+        public int CurrentIndex { get { return _index; } }
+        public int TrackCount { get { return _tracks.Count; } }
+
+        public MusicManager()
+        {
+            _player.MediaEnded += (s, e) => { _failStreak = 0; OnTrackEnded(); };
+            _player.MediaFailed += (s, e) =>
+            {
+                _failStreak++;
+                if (_failStreak < _tracks.Count) Advance(1);
+                else _playing = false;
+            };
+        }
+
+        public void Apply(AppConfig cfg)
+        {
+            _player.Volume = cfg.MusicVolume;
+            _mode = string.IsNullOrEmpty(cfg.MusicMode) ? "list" : cfg.MusicMode;
+            var valid = new List<string>();
+            if (cfg.Musics != null)
+            {
+                foreach (var f in cfg.Musics) if (File.Exists(f)) valid.Add(f);
+            }
+
+            string prevTrack = CurrentTrack;
+            bool same = valid.Count == _tracks.Count;
+            if (same)
+            {
+                for (int i = 0; i < valid.Count; i++) if (valid[i] != _tracks[i]) { same = false; break; }
+            }
+
+            _tracks = valid;
+            if (_tracks.Count == 0)
+            {
+                _index = 0;
+                _playHistory.Clear();
+                _player.Stop();
+                _playing = false;
+                if (TrackChanged != null) TrackChanged();
+                return;
+            }
+
+            if (!cfg.MusicOn)
+            {
+                _player.Pause();
+                _playing = false;
+                if (!same)
+                {
+                    int keep = !string.IsNullOrEmpty(prevTrack) ? _tracks.IndexOf(prevTrack) : -1;
+                    _index = keep >= 0 ? keep : 0;
+                }
+                if (TrackChanged != null) TrackChanged();
+                return;
+            }
+
+            if (!same || !_playing)
+            {
+                if (!same)
+                {
+                    int keep = !string.IsNullOrEmpty(prevTrack) ? _tracks.IndexOf(prevTrack) : -1;
+                    _index = keep >= 0 ? keep : 0;
+                    PlayCurrent();
+                }
+                else
+                {
+                    if (_player.Source == null) PlayCurrent();
+                    else
+                    {
+                        _player.Play();
+                        _playing = true;
+                        if (TrackChanged != null) TrackChanged();
+                    }
+                }
+            }
+        }
+
+        public void PlayNext(AppConfig cfg)
+        {
+            cfg.MusicOn = true;
+            ConfigStore.Save(cfg);
+            SyncTracks(cfg);
+            if (_tracks.Count == 0) return;
+            _failStreak = 0;
+            PushHistory(_index);
+            _index = (_mode == "shuffle" && _tracks.Count > 1) ? PickRandomDifferent(_index) : ((_index + 1) % _tracks.Count);
+            PlayCurrent();
+        }
+
+        public void PlayPrev(AppConfig cfg)
+        {
+            cfg.MusicOn = true;
+            ConfigStore.Save(cfg);
+            SyncTracks(cfg);
+            if (_tracks.Count == 0) return;
+            _failStreak = 0;
+            int prev = -1;
+            while (_playHistory.Count > 0)
+            {
+                int cand = _playHistory[_playHistory.Count - 1];
+                _playHistory.RemoveAt(_playHistory.Count - 1);
+                if (cand >= 0 && cand < _tracks.Count && cand != _index) { prev = cand; break; }
+            }
+            _index = prev >= 0 ? prev : ((_index - 1 + _tracks.Count) % _tracks.Count);
+            PlayCurrent();
+        }
+
+        public void PlayAt(int index, AppConfig cfg)
+        {
+            cfg.MusicOn = true;
+            ConfigStore.Save(cfg);
+            SyncTracks(cfg);
+            if (_tracks.Count == 0) return;
+            _failStreak = 0;
+            if (index != _index) PushHistory(_index);
+            _index = Math.Max(0, Math.Min(index, _tracks.Count - 1));
+            PlayCurrent();
+        }
+
+        private void OnTrackEnded()
+        {
+            if (!_playing || _tracks.Count == 0) return;
+            if (_mode == "single")
+            {
+                PlayCurrent();
+                return;
+            }
+            PushHistory(_index);
+            _index = (_mode == "shuffle" && _tracks.Count > 1) ? PickRandomDifferent(_index) : ((_index + 1) % _tracks.Count);
+            PlayCurrent();
+        }
+
+        private void PushHistory(int idx)
+        {
+            if (idx < 0 || idx >= _tracks.Count) return;
+            _playHistory.Add(idx);
+            if (_playHistory.Count > 50) _playHistory.RemoveAt(0);
+        }
+
+        private int PickRandomDifferent(int current)
+        {
+            if (_tracks.Count <= 1) return 0;
+            int next = _rng.Next(_tracks.Count - 1);
+            return next >= current ? next + 1 : next;
+        }
+
+        private void SyncTracks(AppConfig cfg)
+        {
+            _player.Volume = cfg.MusicVolume;
+            _mode = string.IsNullOrEmpty(cfg.MusicMode) ? "list" : cfg.MusicMode;
+            var valid = new List<string>();
+            if (cfg.Musics != null)
+            {
+                foreach (var f in cfg.Musics) if (File.Exists(f)) valid.Add(f);
+            }
+            _tracks = valid;
+            if (_index >= _tracks.Count) _index = 0;
+        }
+
+        private void PlayCurrent()
+        {
+            if (_tracks.Count == 0) return;
+            _index = ((_index % _tracks.Count) + _tracks.Count) % _tracks.Count;
+            _player.Open(new Uri(_tracks[_index], UriKind.Absolute));
+            _player.Play();
+            _playing = true;
+            if (TrackChanged != null) TrackChanged();
+        }
+
+        private void Advance(int delta)
+        {
+            if (!_playing || _tracks.Count == 0) return;
+            _index = ((_index + delta) % _tracks.Count + _tracks.Count) % _tracks.Count;
+            PlayCurrent();
+        }
+    }
+
+    public static class SystemLockHelper
+    {
+        public static bool SetStaticLockImage(string imageFile, out string msg)
+        {
+            if (string.IsNullOrEmpty(imageFile) || !File.Exists(imageFile))
+            {
+                msg = "请先选择文件";
+                return false;
+            }
+            string q = imageFile.Replace("'", "''");
+            string script =
+                "$dir=\"$env:ProgramData\\yxLiveWallpaper\"; New-Item -ItemType Directory $dir -Force | Out-Null; " +
+                "$ext=[IO.Path]::GetExtension('" + q + "'); $dst=\"$dir\\lock$ext\"; " +
+                "Copy-Item -LiteralPath '" + q + "' $dst -Force; " +
+                "$k='HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\PersonalizationCSP'; " +
+                "New-Item $k -Force | Out-Null; " +
+                "Set-ItemProperty $k LockScreenImageStatus 1 -Type DWord; " +
+                "Set-ItemProperty $k LockScreenImagePath $dst; " +
+                "Set-ItemProperty $k LockScreenImageUrl $dst";
+            bool ok = RunElevated(script);
+            msg = ok ? "已设置系统锁屏图，按 Win+L 查看（家庭版可能不生效）" : "未获得管理员授权或设置失败";
+            return ok;
+        }
+
+        public static bool ResetStaticLock(out string msg)
+        {
+            bool ok = RunElevated("Remove-Item 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\PersonalizationCSP' -Recurse -Force -ErrorAction SilentlyContinue");
+            msg = ok ? "已恢复系统默认锁屏" : "未获得管理员授权或恢复失败";
+            return ok;
+        }
+
+        private static bool RunElevated(string command)
+        {
+            try
+            {
+                var psi = new ProcessStartInfo("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -Command \"" + command.Replace("\"", "\\\"") + "\"")
+                {
+                    Verb = "runas",
+                    UseShellExecute = true,
+                    WindowStyle = ProcessWindowStyle.Hidden,
+                };
+                var p = Process.Start(psi);
+                if (p == null) return false;
+                p.WaitForExit();
+                return p.ExitCode == 0;
+            }
+            catch { return false; }
+        }
+    }
+}

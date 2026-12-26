@@ -1,0 +1,6 @@
+build/out/
+dist/
+build/fonts/*.gz
+*.user
+*.suo
+*.tmp
