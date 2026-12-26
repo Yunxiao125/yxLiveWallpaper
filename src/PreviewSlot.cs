@@ -92,7 +92,7 @@ namespace YxLiveWallpaper
                 return;
             }
 
-            if (_mediaType != "video" && !MediaKinds.IsGif(_file))
+            if (!MediaKinds.UsesMpv(_file, _mediaType) && !MediaKinds.IsGif(_file))
             {
                 try
                 {
@@ -122,7 +122,8 @@ namespace YxLiveWallpaper
         public void StartPreview()
         {
             if (_disposed || string.IsNullOrEmpty(_file) || !File.Exists(_file)) return;
-            if (_mediaType != "video" && !MediaKinds.IsGif(_file)) return;
+            bool useMpv = MediaKinds.UsesMpv(_file, _mediaType);
+            if (!useMpv && !MediaKinds.IsGif(_file)) return;
 
             if (PreviewStarting != null) PreviewStarting();
             StopPreview(trimMemory: false);
@@ -131,7 +132,7 @@ namespace YxLiveWallpaper
             _liveHost.Visibility = Visibility.Visible;
             _thumbImg.Visibility = Visibility.Collapsed;
 
-            if (_mediaType == "video")
+            if (useMpv)
             {
                 _wfPanel = new Forms.Panel { BackColor = System.Drawing.Color.Black, Dock = Forms.DockStyle.Fill };
                 _wfHost = new WindowsFormsHost { Child = _wfPanel };
@@ -202,7 +203,7 @@ namespace YxLiveWallpaper
 
         private void UpdateBarState()
         {
-            bool canDynamic = !string.IsNullOrEmpty(_file) && File.Exists(_file) && (_mediaType == "video" || MediaKinds.IsGif(_file));
+            bool canDynamic = !string.IsNullOrEmpty(_file) && File.Exists(_file) && (MediaKinds.UsesMpv(_file, _mediaType) || MediaKinds.IsGif(_file));
             _toggleBtn.Visibility = canDynamic ? Visibility.Visible : Visibility.Collapsed;
             _toggleBtn.Content = _isPlaying ? "■ 停止预览" : "▶ 动态预览";
             if (string.IsNullOrEmpty(_file))

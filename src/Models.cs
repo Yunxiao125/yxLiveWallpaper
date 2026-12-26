@@ -22,6 +22,8 @@ namespace YxLiveWallpaper
         public string File { get; set; }
         public string MediaType { get; set; }
         public string Fit { get; set; }
+        public double WallScrim { get; set; }
+        public string VideoConvertFormat { get; set; }
         public bool Muted { get; set; }
         public double Volume { get; set; }
         public bool Autostart { get; set; }
@@ -32,6 +34,8 @@ namespace YxLiveWallpaper
         public string File { get; set; }
         public string MediaType { get; set; }
         public string Fit { get; set; }
+        public double WallScrim { get; set; }
+        public string VideoConvertFormat { get; set; }
         public bool Muted { get; set; }
         public double Volume { get; set; }
         public bool Autostart { get; set; }
@@ -141,6 +145,16 @@ namespace YxLiveWallpaper
         {
             return string.Equals(Path.GetExtension(path ?? ""), ".gif", StringComparison.OrdinalIgnoreCase);
         }
+
+        public static bool IsWebp(string path)
+        {
+            return string.Equals(Path.GetExtension(path ?? ""), ".webp", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool UsesMpv(string path, string mediaType)
+        {
+            return mediaType == "video" || IsWebp(path);
+        }
     }
 
     public static class ConfigStore
@@ -158,6 +172,15 @@ namespace YxLiveWallpaper
         }
         public static string FilePath { get { return Path.Combine(DirPath, "config.json"); } }
         public static string BackupPath { get { return Path.Combine(DirPath, "config.bak.json"); } }
+        public static string ConvertedWallpapersDir
+        {
+            get
+            {
+                string env = Environment.GetEnvironmentVariable("YX_WALLPAPERS_DIR");
+                if (!string.IsNullOrEmpty(env)) return env;
+                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "yxLiveWallpaper", "wallpapers");
+            }
+        }
 
         public static AppConfig Load()
         {
@@ -166,6 +189,9 @@ namespace YxLiveWallpaper
             if (cfg.Musics == null) cfg.Musics = new List<string>();
             if (cfg.History == null) cfg.History = new List<HistoryItem>();
             if (string.IsNullOrEmpty(cfg.Fit)) cfg.Fit = "cover";
+            if (double.IsNaN(cfg.WallScrim) || cfg.WallScrim < 0) cfg.WallScrim = 0;
+            if (cfg.WallScrim > 0.90) cfg.WallScrim = 0.90;
+            if (string.IsNullOrEmpty(cfg.VideoConvertFormat)) cfg.VideoConvertFormat = "webm";
             if (string.IsNullOrEmpty(cfg.LockFit)) cfg.LockFit = "cover";
             if (string.IsNullOrEmpty(cfg.Theme)) cfg.Theme = "bombarda";
             if (string.IsNullOrEmpty(cfg.FontKey)) cfg.FontKey = "brush";

@@ -13,10 +13,38 @@ using Forms = System.Windows.Forms;
 
 namespace YxLiveWallpaper
 {
+    public sealed class ScrimOverlayForm : Forms.Form
+    {
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override Forms.CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= Win32.WS_EX_TOOLWINDOW | Win32.WS_EX_NOACTIVATE | Win32.WS_EX_TRANSPARENT | Win32.WS_EX_LAYERED;
+                return cp;
+            }
+        }
+
+        public ScrimOverlayForm()
+        {
+            FormBorderStyle = Forms.FormBorderStyle.None;
+            ShowInTaskbar = false;
+            BackColor = System.Drawing.Color.Black;
+            StartPosition = Forms.FormStartPosition.Manual;
+            Location = new System.Drawing.Point(-32000, -32000);
+            Size = new System.Drawing.Size(1, 1);
+        }
+    }
+
     public class WallpaperForm : Forms.Form
     {
         public readonly System.Drawing.Rectangle PhysBounds;
+        private readonly Forms.Panel _videoHost = new Forms.Panel { Dock = Forms.DockStyle.Fill, BackColor = System.Drawing.Color.Black, Visible = false };
         private readonly MpvPlayer _mpv = new MpvPlayer();
+        private ScrimOverlayForm _scrimForm;
+        private double _scrimOpacity;
         private System.Drawing.Image _img;
         private Forms.Timer _gifTimer;
         private string _curFile = "";
@@ -26,7 +54,7 @@ namespace YxLiveWallpaper
 
         public string CurrentFile { get { return _curFile; } }
         public string CurrentMediaType { get { return _curMediaType; } }
-        public bool IsVideoReady { get { return _curMediaType != "video" || _mpv.IsFrameReady(); } }
+        public bool IsVideoReady { get { return !MediaKinds.UsesMpv(_curFile, _curMediaType) || _mpv.IsFrameReady(); } }
         public void SetPaused(bool paused) { _mpv.SetPause(paused); }
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -51,6 +79,7 @@ namespace YxLiveWallpaper
             Location = new System.Drawing.Point(-32000, -32000);
             Size = new System.Drawing.Size(1, 1);
             SetStyle(Forms.ControlStyles.AllPaintingInWmPaint | Forms.ControlStyles.UserPaint | Forms.ControlStyles.OptimizedDoubleBuffer, true);
+            Controls.Add(_videoHost);
         }
 
         public bool ShowAndAttach()
@@ -58,7 +87,39 @@ namespace YxLiveWallpaper
             // Must call Form.Show() BEFORE AttachToWorkerW; otherwise SetVisibleCore
             // detaches the TopLevel form back into WinForms's hidden ParkingWindow.
             if (!Visible) Show();
-            return Win32.AttachToWorkerW(Handle, PhysBounds);
+            bool ok = Win32.AttachToWorkerW(Handle, PhysBounds);
+            if (ok) UpdateScrimLayer();
+            return ok;
+        }
+
+        public void SetScrim(double scrim)
+        {
+            _scrimOpacity = Math.Max(0.0, Math.Min(0.90, scrim));
+            UpdateScrimLayer();
+        }
+
+        private void UpdateScrimLayer()
+        {
+            byte alpha = (byte)Math.Round(_scrimOpacity * 255.0);
+            if (alpha <= 1)
+            {
+                if (_scrimForm != null && !_scrimForm.IsDisposed) _scrimForm.Visible = false;
+                return;
+            }
+            if (!IsHandleCreated) return;
+            if (_scrimForm == null || _scrimForm.IsDisposed)
+            {
+                _scrimForm = new ScrimOverlayForm();
+                _scrimForm.Show();
+                int st = Win32.GetWindowLong(_scrimForm.Handle, Win32.GWL_STYLE);
+                Win32.SetWindowLong(_scrimForm.Handle, Win32.GWL_STYLE, (st & ~Win32.WS_POPUP) | Win32.WS_CHILD);
+                int ex = Win32.GetWindowLong(_scrimForm.Handle, Win32.GWL_EXSTYLE);
+                Win32.SetWindowLong(_scrimForm.Handle, Win32.GWL_EXSTYLE, (ex & ~Win32.WS_EX_APPWINDOW) | Win32.WS_EX_TOOLWINDOW | Win32.WS_EX_NOACTIVATE | Win32.WS_EX_TRANSPARENT | Win32.WS_EX_LAYERED);
+                Win32.SetParent(_scrimForm.Handle, Handle);
+            }
+            Win32.SetLayeredWindowAttributes(_scrimForm.Handle, 0, alpha, Win32.LWA_ALPHA);
+            Win32.SetWindowPos(_scrimForm.Handle, IntPtr.Zero, 0, 0, PhysBounds.Width, PhysBounds.Height,
+                Win32.SWP_NOACTIVATE | Win32.SWP_FRAMECHANGED | Win32.SWP_SHOWWINDOW);
         }
 
         public void ApplyMedia(string file, string mediaType, string fit, bool muted, double volume)
@@ -66,12 +127,16 @@ namespace YxLiveWallpaper
             _curFile = file ?? "";
             _curMediaType = mediaType ?? "";
             _fit = string.IsNullOrEmpty(fit) ? "cover" : fit;
-            if (mediaType == "video")
+            if (MediaKinds.UsesMpv(file, mediaType))
             {
                 ClearImage();
-                _mpv.Start(Handle, file, _fit, muted, volume);
+                _videoHost.Visible = true;
+                _mpv.Start(_videoHost.Handle, file, _fit, muted, volume);
+                UpdateScrimLayer();
                 return;
             }
+
+            _videoHost.Visible = false;
 
             if (!string.Equals(_curImgFile, file, StringComparison.OrdinalIgnoreCase) || _img == null)
             {
@@ -99,6 +164,7 @@ namespace YxLiveWallpaper
             Invalidate();
             Update();
             _mpv.Stop();
+            UpdateScrimLayer();
         }
 
         protected override void OnPaintBackground(Forms.PaintEventArgs e)
@@ -144,7 +210,15 @@ namespace YxLiveWallpaper
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) ClearImage();
+            if (disposing)
+            {
+                ClearImage();
+                if (_scrimForm != null && !_scrimForm.IsDisposed)
+                {
+                    try { _scrimForm.Close(); _scrimForm.Dispose(); } catch { }
+                    _scrimForm = null;
+                }
+            }
             base.Dispose(disposing);
             if (disposing) _mpv.Dispose();
         }
@@ -196,7 +270,10 @@ namespace YxLiveWallpaper
             if (sameSource)
             {
                 foreach (var w in _wins)
+                {
+                    w.SetScrim(cfg.WallScrim);
                     w.ApplyMedia(cfg.File, cfg.MediaType, cfg.Fit, cfg.Muted, cfg.Volume);
+                }
                 return;
             }
 
@@ -217,6 +294,7 @@ namespace YxLiveWallpaper
                 var scr = screens[i];
                 var w = new WallpaperForm(scr.Bounds);
                 _wins.Add(w);
+                w.SetScrim(cfg.WallScrim);
                 w.ShowAndAttach();
                 if (_retiringWins.Count > 0)
                 {
@@ -232,7 +310,7 @@ namespace YxLiveWallpaper
 
             if (_retiringWins.Count > 0)
             {
-                if (cfg.MediaType != "video")
+                if (!MediaKinds.UsesMpv(cfg.File, cfg.MediaType))
                 {
                     FlushRetiring();
                     Win32.TrimProcessMemory();
@@ -251,6 +329,14 @@ namespace YxLiveWallpaper
                     };
                     _swapTimer.Start();
                 }
+            }
+        }
+
+        public void SetScrim(double scrim)
+        {
+            foreach (var w in _wins)
+            {
+                if (!w.IsDisposed) w.SetScrim(scrim);
             }
         }
 
@@ -358,10 +444,11 @@ namespace YxLiveWallpaper
             ShowInTaskbar = false;
             Topmost = true;
             Opacity = 0;
+            byte scrimAlpha = (byte)Math.Round(Math.Max(0.0, Math.Min(0.90, cfg.WallScrim)) * 255.0);
             if (overlayOnly)
             {
                 AllowsTransparency = true;
-                Background = new SolidColorBrush(Color.FromArgb(48, 0, 0, 0));
+                Background = new SolidColorBrush(Color.FromArgb(Math.Max((byte)1, scrimAlpha), 0, 0, 0));
             }
             else
             {
@@ -375,7 +462,7 @@ namespace YxLiveWallpaper
             if (Canvas != null)
             {
                 root.Children.Add(Canvas);
-                root.Children.Add(new Border { Background = new SolidColorBrush(Color.FromArgb(52, 0, 0, 0)) });
+                root.Children.Add(new Border { Background = new SolidColorBrush(Color.FromArgb(scrimAlpha, 0, 0, 0)), IsHitTestVisible = false });
             }
             else
             {
@@ -392,7 +479,7 @@ namespace YxLiveWallpaper
                     root.Background = new SolidColorBrush(Color.FromRgb(16, 20, 30));
                 }
                 root.Children.Add(_posterImg);
-                root.Children.Add(new Border { Background = new SolidColorBrush(Color.FromArgb(48, 0, 0, 0)), IsHitTestVisible = false });
+                root.Children.Add(new Border { Background = new SolidColorBrush(Color.FromArgb(scrimAlpha, 0, 0, 0)), IsHitTestVisible = false });
             }
 
             var center = new StackPanel
@@ -629,7 +716,7 @@ namespace YxLiveWallpaper
             _isUnlocking = false;
             if (Locking != null) Locking();
 
-            bool isVideo = cfg.EffectiveLockMediaType == "video";
+            bool isVideo = MediaKinds.UsesMpv(lockFile, cfg.EffectiveLockMediaType);
             foreach (var scr in Forms.Screen.AllScreens)
             {
                 var w = new LockScreenWindow(scr.Bounds, cfg, isVideo);
@@ -707,7 +794,7 @@ namespace YxLiveWallpaper
                 && File.Exists(cfg.File)
                 && _wins.Count > 0;
 
-            if (needVideoWait && cfg.MediaType == "video")
+            if (needVideoWait && MediaKinds.UsesMpv(cfg.File, cfg.MediaType))
             {
                 _isUnlocking = true;
                 foreach (var bg in _bgs)
