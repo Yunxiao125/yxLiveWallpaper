@@ -1,7 +1,7 @@
 !include "MUI2.nsh"
 Unicode true
 
-!define APP_VERSION "3.6.2"
+!define APP_VERSION "3.6.3"
 
 Name "yxLiveWallpaper v${APP_VERSION}"
 OutFile "..\dist\yxLiveWallpaper Setup ${APP_VERSION}.exe"
@@ -10,11 +10,11 @@ InstallDirRegKey HKCU "Software\yxLiveWallpaper" "InstallDir"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
-VIProductVersion "3.6.2.0"
+VIProductVersion "3.6.3.0"
 VIAddVersionKey "ProductName" "yxLiveWallpaper"
 VIAddVersionKey "FileDescription" "yxLiveWallpaper 安装程序"
 VIAddVersionKey "ProductVersion" "${APP_VERSION}"
-VIAddVersionKey "FileVersion" "3.6.2.0"
+VIAddVersionKey "FileVersion" "3.6.3.0"
 
 !define MUI_ICON "icon.ico"
 !define MUI_UNICON "icon.ico"

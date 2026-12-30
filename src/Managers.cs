@@ -653,6 +653,7 @@ namespace YxLiveWallpaper
         private readonly GlowTextControl _date = new GlowTextControl("", 24, FontWeights.SemiBold, 0.7);
         private readonly GlowTextControl _weather = new GlowTextControl("", 20, FontWeights.SemiBold, 0.65);
         private readonly PasswordBox _pinBox = new PasswordBox();
+        private readonly TextBlock _hintText = new TextBlock();
         private readonly TextBlock _msg = new TextBlock();
         private readonly DispatcherTimer _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         private DispatcherTimer _slideTimer;
@@ -663,6 +664,7 @@ namespace YxLiveWallpaper
         private readonly DateTime _openedAt = DateTime.UtcNow;
         private Point? _firstMouse;
         private bool _allowClose;
+        private bool _pinUnlocked;
 
         public event Action<string> UnlockRequested;
 
@@ -762,24 +764,30 @@ namespace YxLiveWallpaper
                 _pinBox.CaretBrush = accentBrush;
                 _pinBox.BorderBrush = borderBrush;
                 _pinBox.BorderThickness = new Thickness(1);
+                _pinBox.PasswordChanged += (s, e) =>
+                {
+                    if (_pinUnlocked || string.IsNullOrEmpty(cfg.Pin)) return;
+                    if (_pinBox.Password == cfg.Pin)
+                    {
+                        _pinUnlocked = true;
+                        if (UnlockRequested != null) UnlockRequested(_pinBox.Password);
+                    }
+                };
                 _pinBox.KeyDown += (s, e) =>
                 {
-                    if (e.Key == System.Windows.Input.Key.Enter)
+                    if (e.Key == System.Windows.Input.Key.Enter && !_pinUnlocked)
                     {
                         if (UnlockRequested != null) UnlockRequested(_pinBox.Password);
                     }
                 };
                 center.Children.Add(_pinBox);
 
-                var hint = new TextBlock
-                {
-                    Text = "输入 PIN 解锁，回车确认",
-                    Foreground = mutedBrush,
-                    FontSize = 13,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    Margin = new Thickness(0, 8, 0, 0),
-                };
-                center.Children.Add(hint);
+                _hintText.Text = "输入正确 PIN 自动解锁";
+                _hintText.Foreground = mutedBrush;
+                _hintText.FontSize = 13;
+                _hintText.HorizontalAlignment = HorizontalAlignment.Center;
+                _hintText.Margin = new Thickness(0, 8, 0, 0);
+                center.Children.Add(_hintText);
 
                 _msg.Foreground = new SolidColorBrush(Color.FromRgb(255, 145, 145));
                 _msg.FontSize = 14;
@@ -789,14 +797,11 @@ namespace YxLiveWallpaper
             }
             else
             {
-                var tip = new TextBlock
-                {
-                    Text = "点击屏幕或按任意键解锁",
-                    Foreground = mutedBrush,
-                    FontSize = 14,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                };
-                center.Children.Add(tip);
+                _hintText.Text = "点击屏幕或按任意键解锁";
+                _hintText.Foreground = mutedBrush;
+                _hintText.FontSize = 14;
+                _hintText.HorizontalAlignment = HorizontalAlignment.Center;
+                center.Children.Add(_hintText);
             }
 
             root.Children.Add(center);
@@ -941,8 +946,21 @@ namespace YxLiveWallpaper
             _date.Text = d;
         }
 
+        public void EnableFingerprintHint()
+        {
+            _hintText.Text = string.IsNullOrEmpty(_cfg.Pin)
+                ? "点击屏幕、按任意键或按指纹解锁"
+                : "输入正确 PIN 自动解锁 · 支持按指纹直接解锁";
+        }
+
+        public void ShowHint(string msg)
+        {
+            _msg.Text = msg ?? "";
+        }
+
         public void ShowPinError()
         {
+            _pinUnlocked = false;
             _msg.Text = "PIN 错误";
             _pinBox.Clear();
             _pinBox.Focus();
@@ -967,6 +985,7 @@ namespace YxLiveWallpaper
         private readonly List<LockBgForm> _bgs = new List<LockBgForm>();
         private readonly List<LockScreenWindow> _wins = new List<LockScreenWindow>();
         private readonly WallpaperManager _wall;
+        private readonly FingerprintWatcher _fpWatcher = new FingerprintWatcher();
         private DispatcherTimer _lockReadyTimer;
         private DispatcherTimer _unlockTimer;
         private bool _isUnlocking;
@@ -1017,6 +1036,39 @@ namespace YxLiveWallpaper
                 }
             }
 
+            if (cfg.UseFingerprint != false)
+            {
+                var uiDisp = Application.Current != null ? Application.Current.Dispatcher : Dispatcher.CurrentDispatcher;
+                _fpWatcher.Start(
+                    () =>
+                    {
+                        if (uiDisp != null)
+                        {
+                            uiDisp.BeginInvoke(new Action(() =>
+                            {
+                                foreach (var w in _wins) w.EnableFingerprintHint();
+                            }));
+                        }
+                    },
+                    () =>
+                    {
+                        if (uiDisp != null)
+                        {
+                            uiDisp.BeginInvoke(new Action(() => UnlockByFingerprint(cfg)));
+                        }
+                    },
+                    errHint =>
+                    {
+                        if (uiDisp != null)
+                        {
+                            uiDisp.BeginInvoke(new Action(() =>
+                            {
+                                foreach (var w in _wins) w.ShowHint(errHint);
+                            }));
+                        }
+                    });
+            }
+
             if (!isVideo)
             {
                 _wall.SuspendForLock();
@@ -1048,6 +1100,12 @@ namespace YxLiveWallpaper
             return true;
         }
 
+        public void UnlockByFingerprint(AppConfig cfg)
+        {
+            if (_isUnlocking || _wins.Count == 0) return;
+            Hide(cfg, resumeWall: true);
+        }
+
         public bool TryUnlock(string pin, AppConfig cfg)
         {
             if (_isUnlocking) return true;
@@ -1062,6 +1120,7 @@ namespace YxLiveWallpaper
 
         public void Hide(AppConfig cfg, bool resumeWall = true)
         {
+            _fpWatcher.Stop();
             StopTransitionTimers();
             _lastUnlockAt = DateTime.UtcNow;
 
@@ -1100,6 +1159,7 @@ namespace YxLiveWallpaper
 
         private void CloseLockWindows()
         {
+            _fpWatcher.Stop();
             StopTransitionTimers();
             _isUnlocking = false;
             _lastUnlockAt = DateTime.UtcNow;

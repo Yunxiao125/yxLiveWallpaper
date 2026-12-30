@@ -2,7 +2,7 @@
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $root
 
-$version = "3.6.2"
+$version = "3.6.3"
 $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 $wpf = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF"
 New-Item build\out, dist -ItemType Directory -Force | Out-Null
@@ -46,7 +46,7 @@ if (-not (Test-Path $mpvGz) -and (Test-Path "build\mpv\libmpv-2.dll")) {
   "/r:System.Drawing.dll" `
   "/r:System.Windows.Forms.dll" `
   "/r:System.Web.Extensions.dll" `
-  src\AssemblyInfo.cs src\Win32.cs src\Models.cs src\VideoConverter.cs src\SlideshowTransition.cs src\GlowText.cs src\MpvPlayer.cs src\MediaCanvas.cs src\PreviewSlot.cs src\Managers.cs src\MainWindow.cs src\Program.cs
+  src\AssemblyInfo.cs src\Win32.cs src\Models.cs src\FingerprintHelper.cs src\VideoConverter.cs src\SlideshowTransition.cs src\GlowText.cs src\MpvPlayer.cs src\MediaCanvas.cs src\PreviewSlot.cs src\Managers.cs src\MainWindow.cs src\Program.cs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Copy-Item build\out\yxLiveWallpaper.exe "dist\yxLiveWallpaper $version.exe" -Force

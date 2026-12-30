@@ -16,7 +16,7 @@ namespace YxLiveWallpaper
 {
     public class MainWindow : Window
     {
-        public const string AppVersion = "3.6.2";
+        public const string AppVersion = "3.6.3";
         private readonly AppConfig _cfg;
         private readonly WallpaperManager _wall;
         private readonly LockManager _lock;
@@ -68,6 +68,8 @@ namespace YxLiveWallpaper
         private readonly CheckBox _lockMutedCheck = new CheckBox();
         private readonly Slider _lockVolSlider = new Slider();
         private readonly PasswordBox _pinBox = new PasswordBox();
+        private readonly CheckBox _fpCheck = new CheckBox();
+        private readonly TextBlock _fpStatText = new TextBlock();
         private readonly TextBlock _lockStat = new TextBlock();
         private readonly TextBox _customMinBox = new TextBox();
         private readonly List<Button> _autoLockBtns = new List<Button>();
@@ -725,8 +727,8 @@ namespace YxLiveWallpaper
             lockPanel.Children.Add(lockPlayRow);
 
             var pinRow = new WrapPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 4, 0, 0) };
-            pinRow.Children.Add(MakeLabel("解锁 PIN（留空=任意键解锁） "));
-            _pinBox.Width = 160;
+            pinRow.Children.Add(MakeLabel("解锁 PIN（留空=任意键解锁，输对直接解锁） "));
+            _pinBox.Width = 150;
             _pinBox.MaxLength = 16;
             _pinBox.SetResourceReference(PasswordBox.CaretBrushProperty, "AccentBrush");
             _pinBox.Padding = new Thickness(8, 5, 8, 5);
@@ -739,6 +741,26 @@ namespace YxLiveWallpaper
             _lockStat.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
             pinRow.Children.Add(_lockStat);
             lockPanel.Children.Add(pinRow);
+
+            var fpRow = new WrapPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 8, 0, 4) };
+            _fpCheck.Content = "启用指纹解锁";
+            _fpCheck.Margin = new Thickness(0, 0, 10, 0);
+            _fpCheck.Checked += (s, e) => { if (!_syncingUi) { _cfg.UseFingerprint = true; ConfigStore.Save(_cfg); RefreshFingerprintStatusAsync(); } };
+            _fpCheck.Unchecked += (s, e) => { if (!_syncingUi) { _cfg.UseFingerprint = false; ConfigStore.Save(_cfg); } };
+            fpRow.Children.Add(_fpCheck);
+            var fpProbeBtn = MakeBtn("检测指纹", false);
+            fpProbeBtn.Padding = new Thickness(10, 3, 10, 3);
+            fpProbeBtn.FontSize = 12;
+            fpProbeBtn.Margin = new Thickness(0, 0, 10, 0);
+            fpProbeBtn.Click += (s, e) => RefreshFingerprintStatusAsync();
+            fpRow.Children.Add(fpProbeBtn);
+            _fpStatText.FontSize = 12.5;
+            _fpStatText.VerticalAlignment = VerticalAlignment.Center;
+            _fpStatText.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+            _fpStatText.Text = "正在检测指纹设备…";
+            fpRow.Children.Add(_fpStatText);
+            lockPanel.Children.Add(fpRow);
+            RefreshFingerprintStatusAsync();
 
             lockPanel.Children.Add(MakeHint("自动跳转动态锁屏时间（无操作后自动进入；选“永久不跳”则仅手动触发）："));
             var timeRow = new WrapPanel { Margin = new Thickness(0, 8, 0, 0), VerticalAlignment = VerticalAlignment.Center };
@@ -1385,6 +1407,7 @@ namespace YxLiveWallpaper
             _cfg.LockMuted = _lockMutedCheck.IsChecked == true;
             _cfg.LockVolume = _lockVolSlider.Value;
             _cfg.Pin = (_pinBox.Password ?? "").Trim();
+            _cfg.UseFingerprint = _fpCheck.IsChecked == true;
             _cfg.ShowLunar = _lunarCheck.IsChecked == true;
             _cfg.ShowWeather = _weatherCheck.IsChecked == true;
             _cfg.WeatherCity = (_cityBox.Text ?? "").Trim();
@@ -1554,6 +1577,7 @@ namespace YxLiveWallpaper
             _lockVolSlider.Value = _cfg.LockVolume;
 
             _pinBox.Password = _cfg.Pin ?? "";
+            _fpCheck.IsChecked = _cfg.UseFingerprint != false;
             _lunarCheck.IsChecked = _cfg.ShowLunar;
             _weatherCheck.IsChecked = _cfg.ShowWeather;
             _cityBox.Text = _cfg.WeatherCity ?? "";
@@ -2500,6 +2524,20 @@ namespace YxLiveWallpaper
             _lockNamePosText.Text = string.Format("偏移 X:{0:0}, Y:{1:0}", ox, oy);
             SyncLockNamePreview();
             _syncingUi = prev;
+        }
+
+        private void RefreshFingerprintStatusAsync()
+        {
+            Task.Run(() => FingerprintHelper.ProbeStatus()).ContinueWith(t =>
+            {
+                if (t.IsFaulted || t.Result == null) return;
+                var st = t.Result;
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    _fpStatText.Text = st.Summary ?? "";
+                    _fpStatText.SetResourceReference(TextBlock.ForegroundProperty, st.Available ? "AccentBrush" : "MutedBrush");
+                }));
+            });
         }
 
         private void SyncLockTimeUi()

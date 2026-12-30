@@ -6,15 +6,15 @@
 
 前往 [Releases 页面](https://github.com/Yunxiao125/yxLiveWallpaper/releases/latest) 下载最新版本：
 
-- `yxLiveWallpaper Setup 3.6.2.exe`：Windows 安装包（自动创建桌面与开始菜单快捷方式，带卸载程序）
-- `yxLiveWallpaper 3.6.2.exe`：单文件便携版（无需安装，双击即用；启动新版本会自动创建/更新桌面快捷方式）
+- `yxLiveWallpaper Setup 3.6.3.exe`：Windows 安装包（自动创建桌面与开始菜单快捷方式，带卸载程序）
+- `yxLiveWallpaper 3.6.3.exe`：单文件便携版（无需安装，双击即用；启动新版本会自动创建/更新桌面快捷方式）
 
 > 运行环境：Windows 10 / 11（64 位），系统自带 `.NET Framework 4.8`。首次运行会自动解压内置 `libmpv-2.dll` 至 `%LocalAppData%\yxLiveWallpaper\bin`。
 
 ## 主要功能
 
 - **桌面动态 / 静态壁纸**：支持本地 `MP4 / WEBM / MKV / MOV / AVI / WMV / GIF / PNG / JPG / BMP / WEBP`，嵌入桌面图标下层，多显示器适配，D3D11 Flip 流畅渲染且切换无黑帧闪烁。
-- **独立全屏动态锁屏**：支持为壁纸和锁屏分别设置不同媒体，居中显示时间、日期、农历与城市天气，支持可选 PIN 解锁、空闲自动跳转时间预设（永久不跳 / 1~60 分钟 / 自定义）以及全局快捷键（默认 `Ctrl+Alt+L` / 底层热键接管）。
+- **独立全屏动态锁屏**：支持为壁纸和锁屏分别设置不同媒体，居中显示时间、日期、农历与城市天气，支持 **PIN 输对即直接自动解锁（无需按 Enter）**、**Windows 原生硬件指纹识别解锁**（自动检测本机指纹传感器与已录入指纹）、空闲自动跳转时间预设（永久不跳 / 1~60 分钟 / 自定义）以及全局快捷键（默认 `Ctrl+Alt+L` / 底层热键接管）。
 - **单进程低内存设计**：采用 `libmpv-2.dll` 进程内集成，任务管理器中只显示单个 `yxLiveWallpaper` 进程，典型 4K 60fps 壁纸占用约 220~300 MB 内存。
 - **系统静态锁屏设置**：支持截取当前视频/图片帧设为 Windows 系统锁屏图（需管理员授权）。
 - **背景音乐播放**：支持上传单首音频或整个文件夹（`mp3 / wav / m4a / wma / aac / flac / ogg`），支持上一曲/下一曲、列表循环 / 单曲循环 / 随机播放。
@@ -34,5 +34,5 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
 - **产物 (`dist/`)**:
-  - `yxLiveWallpaper Setup 3.6.2.exe`: Windows 安装包（支持桌面与开始菜单快捷方式、卸载程序）
-  - `yxLiveWallpaper 3.6.2.exe`: 单文件便携版（无需安装，双击即用；每次构建或新版本启动都会自动创建/更新桌面快捷方式；内置单进程 `libmpv-2.dll`，任务管理器合并为单一进程显示）
+  - `yxLiveWallpaper Setup 3.6.3.exe`: Windows 安装包（支持桌面与开始菜单快捷方式、卸载程序）
+  - `yxLiveWallpaper 3.6.3.exe`: 单文件便携版（无需安装，双击即用；每次构建或新版本启动都会自动创建/更新桌面快捷方式；内置单进程 `libmpv-2.dll`，任务管理器合并为单一进程显示）

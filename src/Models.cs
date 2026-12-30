@@ -54,6 +54,7 @@ namespace YxLiveWallpaper
         public double LockVolume { get; set; }
 
         public string Pin { get; set; }
+        public bool? UseFingerprint { get; set; }
         public int AutoLockMin { get; set; }
         public string LockHotkey { get; set; }
         public bool ShowLunar { get; set; }
@@ -182,6 +183,7 @@ namespace YxLiveWallpaper
             LockMuted = false;
             LockVolume = 0.5;
             Pin = "";
+            UseFingerprint = true;
             AutoLockMin = 0;
             LockHotkey = "Ctrl+Alt+L";
             ShowLunar = true;
@@ -285,6 +287,7 @@ namespace YxLiveWallpaper
             if (cfg.WallAutoConvert == null) cfg.WallAutoConvert = true;
             if (string.IsNullOrEmpty(cfg.LockConvertFormat)) cfg.LockConvertFormat = "webm";
             if (cfg.LockAutoConvert == null) cfg.LockAutoConvert = true;
+            if (cfg.UseFingerprint == null) cfg.UseFingerprint = true;
             if (string.IsNullOrEmpty(cfg.LockFit)) cfg.LockFit = "cover";
             if (string.IsNullOrEmpty(cfg.Theme)) cfg.Theme = "bombarda";
             if (string.IsNullOrEmpty(cfg.FontKey)) cfg.FontKey = "brush";
