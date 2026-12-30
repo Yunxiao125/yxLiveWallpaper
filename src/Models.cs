@@ -78,6 +78,8 @@ namespace YxLiveWallpaper
         public string LockNameText { get; set; }
         public double LockNameFontSize { get; set; }
         public double LockNameSpinSpeed { get; set; }
+        public double LockNameOffsetX { get; set; }
+        public double LockNameOffsetY { get; set; }
         public List<string> Musics { get; set; }
         public double MusicVolume { get; set; }
         public bool MusicOn { get; set; }
@@ -172,6 +174,8 @@ namespace YxLiveWallpaper
             LockNameText = "";
             LockNameFontSize = 56;
             LockNameSpinSpeed = 1.0;
+            LockNameOffsetX = 0;
+            LockNameOffsetY = 0;
             LockFile = "";
             LockMediaType = "";
             LockFit = "cover";
@@ -270,6 +274,10 @@ namespace YxLiveWallpaper
             if (cfg.LockNameFontSize > 140) cfg.LockNameFontSize = 140;
             if (double.IsNaN(cfg.LockNameSpinSpeed) || cfg.LockNameSpinSpeed < 0) cfg.LockNameSpinSpeed = 1.0;
             if (cfg.LockNameSpinSpeed > 5.0) cfg.LockNameSpinSpeed = 5.0;
+            if (double.IsNaN(cfg.LockNameOffsetX) || cfg.LockNameOffsetX < -900) cfg.LockNameOffsetX = Math.Max(-900, Math.Min(900, double.IsNaN(cfg.LockNameOffsetX) ? 0 : cfg.LockNameOffsetX));
+            if (cfg.LockNameOffsetX > 900) cfg.LockNameOffsetX = 900;
+            if (double.IsNaN(cfg.LockNameOffsetY) || cfg.LockNameOffsetY < -34) cfg.LockNameOffsetY = Math.Max(-34, Math.Min(900, double.IsNaN(cfg.LockNameOffsetY) ? 0 : cfg.LockNameOffsetY));
+            if (cfg.LockNameOffsetY > 900) cfg.LockNameOffsetY = 900;
             if (string.IsNullOrEmpty(cfg.Fit)) cfg.Fit = "cover";
             if (double.IsNaN(cfg.WallScrim) || cfg.WallScrim < 0) cfg.WallScrim = 0;
             if (cfg.WallScrim > 0.90) cfg.WallScrim = 0.90;

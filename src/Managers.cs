@@ -803,9 +803,12 @@ namespace YxLiveWallpaper
 
             if (!string.IsNullOrWhiteSpace(cfg.LockNameText))
             {
+                double ox = Math.Max(-900, Math.Min(900, double.IsNaN(cfg.LockNameOffsetX) ? 0 : cfg.LockNameOffsetX));
+                double oy = Math.Max(-34, Math.Min(900, double.IsNaN(cfg.LockNameOffsetY) ? 0 : cfg.LockNameOffsetY));
                 _name3D.HorizontalAlignment = HorizontalAlignment.Center;
                 _name3D.VerticalAlignment = VerticalAlignment.Top;
                 _name3D.Margin = new Thickness(0, 38, 0, 0);
+                _name3D.RenderTransform = new TranslateTransform(ox, oy);
                 _name3D.Configure(cfg.LockNameText, cfg.LockNameFontSize, cfg.LockNameSpinSpeed, cfg.Theme, cfg.FontKey, cfg.CustomTextColor);
                 root.Children.Add(_name3D);
             }

@@ -199,10 +199,16 @@ namespace YxLiveWallpaper
             var geo = ft.BuildGeometry(new Point(0, 0));
             geo.Freeze();
 
-            double padX = Math.Max(18, fs * 0.35);
-            double padY = Math.Max(14, fs * 0.28);
-            double wPx = Math.Ceiling(ft.WidthIncludingTrailingWhitespace + padX * 2);
-            double hPx = Math.Ceiling(ft.Height + padY * 2);
+            Rect gb = geo.Bounds;
+            if (gb.IsEmpty || gb.Width <= 0 || gb.Height <= 0)
+                gb = new Rect(0, 0, Math.Max(1.0, ft.WidthIncludingTrailingWhitespace), Math.Max(1.0, ft.Height));
+
+            double padX = Math.Max(20, fs * 0.36);
+            double padY = Math.Max(16, fs * 0.30);
+            double wPx = Math.Ceiling(gb.Width + padX * 2);
+            double hPx = Math.Ceiling(gb.Height + padY * 2);
+            double shiftX = (wPx - gb.Width) * 0.5 - gb.Left;
+            double shiftY = (hPx - gb.Height) * 0.5 - gb.Top;
 
             double strokeW = Math.Max(1.0, fs * 0.036);
             if (!spec.DarkCore) strokeW = Math.Max(0.6, strokeW * 0.55);
@@ -211,10 +217,10 @@ namespace YxLiveWallpaper
             var haloBrush = new SolidColorBrush(haloC); haloBrush.Freeze();
             var strokeBrush = new SolidColorBrush(spec.Stroke); strokeBrush.Freeze();
             var coreBrush = new SolidColorBrush(spec.Core); coreBrush.Freeze();
-            var rimBrush = new SolidColorBrush(Color.FromArgb(225, spec.Halo.R, spec.Halo.G, spec.Halo.B)); rimBrush.Freeze();
+            var rimBrush = new SolidColorBrush(Color.FromArgb(220, spec.Halo.R, spec.Halo.G, spec.Halo.B)); rimBrush.Freeze();
 
-            var frontTex = RenderLayerTexture(geo, wPx, hPx, padX, padY, coreBrush, strokeBrush, strokeW, haloBrush, strokeW * 2.2);
-            var bodyTex = RenderLayerTexture(geo, wPx, hPx, padX, padY, rimBrush, rimBrush, strokeW * 1.15, haloBrush, strokeW * 1.6);
+            var frontTex = RenderLayerTexture(geo, wPx, hPx, shiftX, shiftY, coreBrush, strokeBrush, strokeW, haloBrush, strokeW * 2.2);
+            var bodyTex = RenderLayerTexture(geo, wPx, hPx, shiftX, shiftY, rimBrush, rimBrush, strokeW * 1.15, haloBrush, strokeW * 1.6);
 
             double vpW = Math.Max(120, Math.Min(1520, wPx * 1.38));
             double vpH = Math.Max(56, Math.Min(380, hPx * 1.48));
@@ -243,10 +249,12 @@ namespace YxLiveWallpaper
             frontMat.Children.Add(new DiffuseMaterial(frontImgBrush));
             frontMat.Children.Add(new EmissiveMaterial(frontImgBrush));
 
+            // Never add SpecularMaterial on transparent image quads: WPF applies specular lighting across the full mesh rectangle
             var bodyMat = new MaterialGroup();
             var bodyImgBrush = new ImageBrush(bodyTex); bodyImgBrush.Freeze();
             bodyMat.Children.Add(new DiffuseMaterial(bodyImgBrush));
-            bodyMat.Children.Add(new SpecularMaterial(new SolidColorBrush(Color.FromArgb(140, 255, 255, 255)), 24));
+            var bodyEmitBrush = new ImageBrush(bodyTex) { Opacity = 0.35 }; bodyEmitBrush.Freeze();
+            bodyMat.Children.Add(new EmissiveMaterial(bodyEmitBrush));
 
             // 9 volumetric slices give authentic 3D extruded depth from side angles
             for (int i = -3; i <= 3; i++)
@@ -258,11 +266,9 @@ namespace YxLiveWallpaper
             grp.Children.Add(new GeometryModel3D(MakeQuad(hw, hh, 0.048, false), frontMat));
             grp.Children.Add(new GeometryModel3D(MakeQuad(hw, hh, -0.048, true), frontMat));
 
+            // Pure vertical Y-axis rotation centered on the exact glyph ink origin (no X tilt wobble)
             _spinRot = new AxisAngleRotation3D(new Vector3D(0, 1, 0), 0);
-            var tg = new Transform3DGroup();
-            tg.Children.Add(new RotateTransform3D(_spinRot));
-            tg.Children.Add(new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(1, 0, 0), 9)));
-            grp.Transform = tg;
+            grp.Transform = new RotateTransform3D(_spinRot);
 
             _vp.Children.Add(new ModelVisual3D { Content = grp });
 
@@ -277,12 +283,18 @@ namespace YxLiveWallpaper
             }
         }
 
-        private static RenderTargetBitmap RenderLayerTexture(Geometry geo, double wPx, double hPx, double padX, double padY, Brush fill, Brush stroke, double strokeW, Brush haloBrush, double haloW)
+        public void SetAngle(double degrees)
+        {
+            Stop();
+            if (_spinRot != null) _spinRot.Angle = degrees;
+        }
+
+        private static RenderTargetBitmap RenderLayerTexture(Geometry geo, double wPx, double hPx, double shiftX, double shiftY, Brush fill, Brush stroke, double strokeW, Brush haloBrush, double haloW)
         {
             var dv = new DrawingVisual();
             using (var dc = dv.RenderOpen())
             {
-                dc.PushTransform(new TranslateTransform(padX, padY));
+                dc.PushTransform(new TranslateTransform(shiftX, shiftY));
                 dc.DrawGeometry(null, new Pen(haloBrush, haloW) { LineJoin = PenLineJoin.Round }, geo);
                 dc.DrawGeometry(fill, new Pen(stroke, strokeW) { LineJoin = PenLineJoin.Round }, geo);
             }

@@ -16,7 +16,7 @@ namespace YxLiveWallpaper
 {
     public class MainWindow : Window
     {
-        public const string AppVersion = "3.6.0";
+        public const string AppVersion = "3.6.1";
         private readonly AppConfig _cfg;
         private readonly WallpaperManager _wall;
         private readonly LockManager _lock;
@@ -82,6 +82,8 @@ namespace YxLiveWallpaper
         private readonly TextBlock _lockNameSizeText = new TextBlock();
         private readonly List<Button> _lockNameSpeedBtns = new List<Button>();
         private readonly TextBlock _lockNameSpeedText = new TextBlock();
+        private readonly List<Button> _lockNamePosBtns = new List<Button>();
+        private readonly TextBlock _lockNamePosText = new TextBlock();
         private readonly SpinName3DControl _lockNamePreview = new SpinName3DControl(0.65);
         private Button _nowLockBtn;
         private Button _trayVisBtn;
@@ -2334,6 +2336,65 @@ namespace YxLiveWallpaper
             speedRow.Children.Add(_lockNameSpeedText);
             sp.Children.Add(speedRow);
 
+            var posRow = new WrapPanel { Margin = new Thickness(0, 6, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            posRow.Children.Add(MakeLabel("3D 显示位置 "));
+            var posPresets = new object[]
+            {
+                new object[] { 0.0, 0.0, "顶部居中" },
+                new object[] { 0.0, -24.0, "极靠上" },
+                new object[] { 0.0, 90.0, "偏上" },
+                new object[] { -360.0, 0.0, "左上角" },
+                new object[] { 360.0, 0.0, "右上角" },
+                new object[] { 0.0, 580.0, "中下方" },
+            };
+            foreach (object[] pp in posPresets)
+            {
+                double px = (double)pp[0];
+                double py = (double)pp[1];
+                var b = MakeChip((string)pp[2]);
+                b.Tag = new double[] { px, py };
+                b.Padding = new Thickness(9, 4, 9, 4);
+                b.Margin = new Thickness(0, 0, 6, 4);
+                b.Click += (s, e) => SetLockNameOffset(px, py);
+                _lockNamePosBtns.Add(b);
+                posRow.Children.Add(b);
+            }
+            var leftBtn = MakeBtn("←", false);
+            leftBtn.Padding = new Thickness(8, 4, 8, 4);
+            leftBtn.FontSize = 12;
+            leftBtn.ToolTip = "向左移动 30 px";
+            leftBtn.Click += (s, e) => SetLockNameOffset(_cfg.LockNameOffsetX - 30.0, _cfg.LockNameOffsetY);
+            var rightBtn = MakeBtn("→", false);
+            rightBtn.Padding = new Thickness(8, 4, 8, 4);
+            rightBtn.FontSize = 12;
+            rightBtn.ToolTip = "向右移动 30 px";
+            rightBtn.Click += (s, e) => SetLockNameOffset(_cfg.LockNameOffsetX + 30.0, _cfg.LockNameOffsetY);
+            var upBtn = MakeBtn("↑", false);
+            upBtn.Padding = new Thickness(8, 4, 8, 4);
+            upBtn.FontSize = 12;
+            upBtn.ToolTip = "向上移动 20 px";
+            upBtn.Click += (s, e) => SetLockNameOffset(_cfg.LockNameOffsetX, _cfg.LockNameOffsetY - 20.0);
+            var downBtn = MakeBtn("↓", false);
+            downBtn.Padding = new Thickness(8, 4, 8, 4);
+            downBtn.FontSize = 12;
+            downBtn.ToolTip = "向下移动 20 px";
+            downBtn.Click += (s, e) => SetLockNameOffset(_cfg.LockNameOffsetX, _cfg.LockNameOffsetY + 20.0);
+            var resetPosBtn = MakeBtn("归位", false);
+            resetPosBtn.Padding = new Thickness(9, 4, 9, 4);
+            resetPosBtn.FontSize = 12;
+            resetPosBtn.Click += (s, e) => SetLockNameOffset(0.0, 0.0);
+            _lockNamePosText.FontSize = 12;
+            _lockNamePosText.VerticalAlignment = VerticalAlignment.Center;
+            _lockNamePosText.Margin = new Thickness(4, 0, 0, 0);
+            _lockNamePosText.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
+            posRow.Children.Add(leftBtn);
+            posRow.Children.Add(rightBtn);
+            posRow.Children.Add(upBtn);
+            posRow.Children.Add(downBtn);
+            posRow.Children.Add(resetPosBtn);
+            posRow.Children.Add(_lockNamePosText);
+            sp.Children.Add(posRow);
+
             var pvBox = new Border
             {
                 Height = 98,
@@ -2390,6 +2451,15 @@ namespace YxLiveWallpaper
             Tip(_cfg.LockNameSpinSpeed <= 0.01 ? "3D 名字旋转已设为静止" : ("3D 旋转速度已设为 " + _cfg.LockNameSpinSpeed.ToString("0.0") + "x"));
         }
 
+        private void SetLockNameOffset(double offsetX, double offsetY)
+        {
+            _cfg.LockNameOffsetX = Math.Max(-900.0, Math.Min(900.0, Math.Round(offsetX)));
+            _cfg.LockNameOffsetY = Math.Max(-34.0, Math.Min(900.0, Math.Round(offsetY)));
+            ConfigStore.Save(_cfg);
+            SyncLockNameUi();
+            Tip(string.Format("3D 名字位置已调整为 X:{0:0}, Y:{1:0}", _cfg.LockNameOffsetX, _cfg.LockNameOffsetY));
+        }
+
         private void SyncLockNamePreview()
         {
             if (_lockNamePreview == null) return;
@@ -2411,8 +2481,17 @@ namespace YxLiveWallpaper
             double spd = Math.Max(0.0, Math.Min(5.0, _cfg.LockNameSpinSpeed));
             foreach (var b in _lockNameSizeBtns) UpdateChipVisual(b, Math.Abs((double)b.Tag - sz) < 0.5);
             foreach (var b in _lockNameSpeedBtns) UpdateChipVisual(b, Math.Abs((double)b.Tag - spd) < 0.05);
+            double ox = Math.Max(-900.0, Math.Min(900.0, _cfg.LockNameOffsetX));
+            double oy = Math.Max(-34.0, Math.Min(900.0, _cfg.LockNameOffsetY));
+            foreach (var b in _lockNamePosBtns)
+            {
+                var pt = b.Tag as double[];
+                bool match = pt != null && Math.Abs(pt[0] - ox) < 1.0 && Math.Abs(pt[1] - oy) < 1.0;
+                UpdateChipVisual(b, match);
+            }
             _lockNameSizeText.Text = string.Format("{0:0} px", sz);
             _lockNameSpeedText.Text = spd <= 0.01 ? "静止" : string.Format("{0:0.0}x", spd);
+            _lockNamePosText.Text = string.Format("偏移 X:{0:0}, Y:{1:0}", ox, oy);
             SyncLockNamePreview();
             _syncingUi = prev;
         }
