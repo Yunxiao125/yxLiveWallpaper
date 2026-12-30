@@ -648,6 +648,7 @@ namespace YxLiveWallpaper
         public readonly MediaCanvas Canvas;
         private readonly bool _overlayOnly;
         private readonly Image _posterImg;
+        private readonly SpinName3DControl _name3D = new SpinName3DControl(1.0);
         private readonly GlowTextControl _clock = new GlowTextControl("", 108, FontWeights.Bold, 1.0);
         private readonly GlowTextControl _date = new GlowTextControl("", 24, FontWeights.SemiBold, 0.7);
         private readonly GlowTextControl _weather = new GlowTextControl("", 20, FontWeights.SemiBold, 0.65);
@@ -799,6 +800,16 @@ namespace YxLiveWallpaper
             }
 
             root.Children.Add(center);
+
+            if (!string.IsNullOrWhiteSpace(cfg.LockNameText))
+            {
+                _name3D.HorizontalAlignment = HorizontalAlignment.Center;
+                _name3D.VerticalAlignment = VerticalAlignment.Top;
+                _name3D.Margin = new Thickness(0, 38, 0, 0);
+                _name3D.Configure(cfg.LockNameText, cfg.LockNameFontSize, cfg.LockNameSpinSpeed, cfg.Theme, cfg.FontKey, cfg.CustomTextColor);
+                root.Children.Add(_name3D);
+            }
+
             Content = root;
 
             SourceInitialized += (s, e) =>
@@ -903,6 +914,7 @@ namespace YxLiveWallpaper
                 {
                     _timer.Stop();
                     if (_slideTimer != null) { _slideTimer.Stop(); _slideTimer = null; }
+                    _name3D.Stop();
                     if (Canvas != null) Canvas.Dispose();
                 }
             };

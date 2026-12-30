@@ -16,7 +16,7 @@ namespace YxLiveWallpaper
 {
     public class MainWindow : Window
     {
-        public const string AppVersion = "3.5.0";
+        public const string AppVersion = "3.6.0";
         private readonly AppConfig _cfg;
         private readonly WallpaperManager _wall;
         private readonly LockManager _lock;
@@ -77,9 +77,19 @@ namespace YxLiveWallpaper
         private readonly TextBlock _weatherPreview = new TextBlock();
         private readonly ComboBox _hotkeyBox = new ComboBox();
         private readonly TextBlock _hotkeyStat = new TextBlock();
+        private readonly TextBox _lockNameBox = new TextBox();
+        private readonly List<Button> _lockNameSizeBtns = new List<Button>();
+        private readonly TextBlock _lockNameSizeText = new TextBlock();
+        private readonly List<Button> _lockNameSpeedBtns = new List<Button>();
+        private readonly TextBlock _lockNameSpeedText = new TextBlock();
+        private readonly SpinName3DControl _lockNamePreview = new SpinName3DControl(0.65);
         private Button _nowLockBtn;
         private Button _trayVisBtn;
         private Forms.ToolStripMenuItem _trayLockItem;
+
+        private Point _slideDragStart;
+        private int _slideDragIdx = -1;
+        private bool _slideDragIsLock;
 
         private IntPtr _kbHook = IntPtr.Zero;
         private Win32.LowLevelKeyboardProc _kbHookProc;
@@ -168,6 +178,10 @@ namespace YxLiveWallpaper
                     StopAllPreviews(false);
                     Win32.TrimProcessMemory();
                 }
+                else
+                {
+                    SyncLockNamePreview();
+                }
             };
         }
 
@@ -217,6 +231,7 @@ namespace YxLiveWallpaper
             _tray.Dispose();
             _wall.Stop();
             _lock.Hide(_cfg, false);
+            _lockNamePreview.Stop();
             _preview.Dispose();
             _lockPreview.Dispose();
             Application.Current.Shutdown();
@@ -341,6 +356,7 @@ namespace YxLiveWallpaper
             if (!IsVisible) Show();
             if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
             Activate();
+            SyncLockNamePreview();
         }
 
         private void Tip(string text)
@@ -443,12 +459,14 @@ namespace YxLiveWallpaper
         {
             _preview.StopPreview(false);
             _lockPreview.StopPreview(false);
+            _lockNamePreview.Stop();
             if (trim) Win32.TrimProcessMemory();
         }
 
         private void SwitchPage(bool showMods)
         {
             if (!showMods) StopAllPreviews(true);
+            else SyncLockNamePreview();
             _pageMods.Visibility = showMods ? Visibility.Visible : Visibility.Collapsed;
             _pageLook.Visibility = showMods ? Visibility.Collapsed : Visibility.Visible;
             UpdateTabVisual(_tabMods, showMods);
@@ -798,6 +816,8 @@ namespace YxLiveWallpaper
             _hotkeyStat.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
             hkRow.Children.Add(_hotkeyStat);
             lockPanel.Children.Add(hkRow);
+
+            lockPanel.Children.Add(BuildLockName3DPanel());
 
             var lockActions = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
             var setLockBtn = MakeBtn("设为动态锁屏", true);
@@ -1366,6 +1386,7 @@ namespace YxLiveWallpaper
             _cfg.ShowLunar = _lunarCheck.IsChecked == true;
             _cfg.ShowWeather = _weatherCheck.IsChecked == true;
             _cfg.WeatherCity = (_cityBox.Text ?? "").Trim();
+            _cfg.LockNameText = (_lockNameBox.Text ?? "").Trim();
         }
 
         private void RefreshWeatherNow()
@@ -1538,6 +1559,7 @@ namespace YxLiveWallpaper
             _hotkeyBox.SelectedItem = string.IsNullOrEmpty(_cfg.LockHotkey) ? "Ctrl+Alt+L" : _cfg.LockHotkey;
             SyncSlideshowUi(false);
             SyncSlideshowUi(true);
+            SyncLockNameUi();
             SyncLockTimeUi();
             SyncMusicUi();
             SyncHistoryUi();
@@ -1713,6 +1735,12 @@ namespace YxLiveWallpaper
             addImgsBtn.Click += (s, e) => PickSlideshowImages(isLock);
             topRow.Children.Add(addImgsBtn);
 
+            var addDirBtn = MakeBtn("📁 上传文件夹…", false);
+            addDirBtn.Padding = new Thickness(11, 5, 11, 5);
+            addDirBtn.FontSize = 12.5;
+            addDirBtn.Click += (s, e) => PickSlideshowFolder(isLock);
+            topRow.Children.Add(addDirBtn);
+
             if (isLock)
             {
                 var syncBtn = MakeBtn("同步桌面放映图片", false);
@@ -1843,6 +1871,41 @@ namespace YxLiveWallpaper
             }
         }
 
+        private static readonly HashSet<string> ImageSlideExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { ".png", ".jpg", ".jpeg", ".bmp", ".webp", ".gif" };
+
+        private int AddSlideshowFiles(bool isLock, IEnumerable<string> files)
+        {
+            var targetList = isLock ? _cfg.LockSlides : _cfg.WallSlides;
+            int added = 0;
+            foreach (var f in files)
+            {
+                if (string.IsNullOrEmpty(f) || !File.Exists(f)) continue;
+                if (!targetList.Any(x => string.Equals(x, f, StringComparison.OrdinalIgnoreCase)))
+                {
+                    targetList.Add(f);
+                    added++;
+                }
+            }
+            if (targetList.Count == 0) return 0;
+
+            if (isLock)
+            {
+                _cfg.LockSlideshowOn = true;
+                ConfigStore.Save(_cfg);
+                SyncUiFromConfig();
+            }
+            else
+            {
+                _cfg.WallSlideshowOn = true;
+                _cfg.WallActive = true;
+                ConfigStore.Save(_cfg);
+                _wall.Start(_cfg);
+                SyncUiFromConfig();
+            }
+            return added;
+        }
+
         private void PickSlideshowImages(bool isLock)
         {
             var dlg = new Microsoft.Win32.OpenFileDialog
@@ -1852,35 +1915,58 @@ namespace YxLiveWallpaper
                 Filter = "图片文件|*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif|所有文件|*.*"
             };
             if (dlg.ShowDialog() != true) return;
+            int added = AddSlideshowFiles(isLock, dlg.FileNames);
+            if ((isLock ? _cfg.LockSlides.Count : _cfg.WallSlides.Count) == 0) return;
+            if (isLock) Tip(string.Format("已加入 {0} 张，当前锁屏放映共 {1} 张图片", added, _cfg.GetValidLockSlides().Count));
+            else Tip(string.Format("已加入 {0} 张，壁纸放映已启动（共 {1} 张）", added, _cfg.GetValidWallSlides().Count));
+        }
 
-            var targetList = isLock ? _cfg.LockSlides : _cfg.WallSlides;
-            int added = 0;
-            foreach (var f in dlg.FileNames)
+        public int ImportSlideshowFolder(bool isLock, string folderPath)
+        {
+            if (string.IsNullOrEmpty(folderPath) || !Directory.Exists(folderPath)) return 0;
+            try
             {
-                if (!targetList.Any(x => string.Equals(x, f, StringComparison.OrdinalIgnoreCase)))
+                var files = Directory.GetFiles(folderPath, "*.*", SearchOption.AllDirectories)
+                    .Where(f => ImageSlideExts.Contains(System.IO.Path.GetExtension(f)))
+                    .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                if (files.Count == 0) return 0;
+                return AddSlideshowFiles(isLock, files);
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+
+        private void PickSlideshowFolder(bool isLock)
+        {
+            using (var dlg = new Forms.FolderBrowserDialog { Description = isLock ? "选择锁屏放映图片文件夹（会自动扫描子文件夹）" : "选择壁纸放映图片文件夹（会自动扫描子文件夹）" })
+            {
+                if (dlg.ShowDialog() != Forms.DialogResult.OK || string.IsNullOrEmpty(dlg.SelectedPath)) return;
+                int added = ImportSlideshowFolder(isLock, dlg.SelectedPath);
+                if (added > 0)
                 {
-                    targetList.Add(f);
-                    added++;
+                    int total = isLock ? _cfg.GetValidLockSlides().Count : _cfg.GetValidWallSlides().Count;
+                    Tip(string.Format("已从文件夹导入 {0} 张图片，{1}共 {2} 张", added, isLock ? "锁屏放映" : "壁纸放映", total));
+                }
+                else
+                {
+                    Tip("该文件夹内未找到新的图片文件（支持 png/jpg/jpeg/bmp/webp/gif）");
                 }
             }
-            if (targetList.Count == 0) return;
+        }
 
-            if (isLock)
-            {
-                _cfg.LockSlideshowOn = true;
-                ConfigStore.Save(_cfg);
-                SyncUiFromConfig();
-                Tip(string.Format("已加入 {0} 张，当前锁屏放映共 {1} 张图片", added, _cfg.GetValidLockSlides().Count));
-            }
-            else
-            {
-                _cfg.WallSlideshowOn = true;
-                _cfg.WallActive = true;
-                ConfigStore.Save(_cfg);
-                _wall.Start(_cfg);
-                SyncUiFromConfig();
-                Tip(string.Format("已加入 {0} 张，壁纸放映已启动（共 {1} 张）", added, _cfg.GetValidWallSlides().Count));
-            }
+        public void ReorderSlide(bool isLock, int fromIndex, int toIndex)
+        {
+            var list = isLock ? _cfg.LockSlides : _cfg.WallSlides;
+            if (fromIndex < 0 || fromIndex >= list.Count || toIndex < 0 || toIndex >= list.Count || fromIndex == toIndex) return;
+            string moved = list[fromIndex];
+            list.RemoveAt(fromIndex);
+            list.Insert(toIndex, moved);
+            ConfigStore.Save(_cfg);
+            if (!isLock && _cfg.WallActive && _cfg.WallSlideshowOn) _wall.Start(_cfg);
+            SyncUiFromConfig();
         }
 
         private void SyncWallSlidesToLock()
@@ -1966,12 +2052,12 @@ namespace YxLiveWallpaper
             SelectFitItem(ui.EffectBox, TransitionKinds.Normalize(effect));
 
             int validCnt = isLock ? _cfg.GetValidLockSlides().Count : _cfg.GetValidWallSlides().Count;
-            ui.CountText.Text = validCnt > 0 ? ("共 " + validCnt + " 张（点击缩略图可预览/切换）") : "未上传（推荐一次多选 10 张左右图片）";
+            ui.CountText.Text = validCnt > 0 ? ("共 " + validCnt + " 张（点击预览 / 拖动可调整顺序）") : "未上传（支持多选 10 张左右或直接上传文件夹）";
 
             ui.ThumbPanel.Children.Clear();
             if (rawList.Count == 0)
             {
-                var hint = MakeHint("暂无放映图片，点击「上传放映图片」可一次性选取多张照片轮播。");
+                var hint = MakeHint("暂无放映图片，点击「上传放映图片」或「上传文件夹」即可开启多图轮播，支持拖动调整播放顺序。");
                 hint.Margin = new Thickness(2, 0, 0, 0);
                 ui.ThumbPanel.Children.Add(hint);
                 _syncingUi = prev;
@@ -1988,8 +2074,9 @@ namespace YxLiveWallpaper
                     Width = 88,
                     Height = 52,
                     Margin = new Thickness(0, 0, 8, 6),
-                    ToolTip = f,
+                    ToolTip = f + "\n提示：点击可预览，按住拖动可调整顺序",
                     Cursor = System.Windows.Input.Cursors.Hand,
+                    AllowDrop = true,
                 };
                 var bd = new Border
                 {
@@ -2007,15 +2094,6 @@ namespace YxLiveWallpaper
                     {
                         if (t.Result != null) Dispatcher.BeginInvoke(new Action(() => img.Source = t.Result));
                     });
-                    tile.MouseLeftButtonDown += (s, e) =>
-                    {
-                        if (isLock) _lockPreview.SetSource(f, "image");
-                        else
-                        {
-                            _preview.SetSource(f, "image");
-                            if (_cfg.WallSlideshowOn && _cfg.WallActive) _wall.JumpToSlide(idx, _cfg);
-                        }
-                    };
                 }
                 else
                 {
@@ -2024,6 +2102,72 @@ namespace YxLiveWallpaper
                     bd.Child = miss;
                 }
                 tile.Children.Add(bd);
+
+                tile.PreviewMouseLeftButtonDown += (s, e) =>
+                {
+                    var srcDep = e.OriginalSource as DependencyObject;
+                    while (srcDep != null && srcDep != tile)
+                    {
+                        if (srcDep is Button) { _slideDragIdx = -1; return; }
+                        srcDep = VisualTreeHelper.GetParent(srcDep);
+                    }
+                    _slideDragStart = e.GetPosition(null);
+                    _slideDragIdx = idx;
+                    _slideDragIsLock = isLock;
+                };
+                tile.MouseMove += (s, e) =>
+                {
+                    if (e.LeftButton != System.Windows.Input.MouseButtonState.Pressed) return;
+                    if (_slideDragIdx != idx || _slideDragIsLock != isLock) return;
+                    Point pos = e.GetPosition(null);
+                    if (Math.Abs(pos.X - _slideDragStart.X) < 6 && Math.Abs(pos.Y - _slideDragStart.Y) < 6) return;
+                    _slideDragIdx = -1;
+                    DragDrop.DoDragDrop(tile, new DataObject("YxSlideDrag", new int[] { isLock ? 1 : 0, idx }), DragDropEffects.Move);
+                };
+                tile.MouseLeftButtonUp += (s, e) =>
+                {
+                    if (_slideDragIdx != idx || _slideDragIsLock != isLock) return;
+                    _slideDragIdx = -1;
+                    if (!exists) return;
+                    if (isLock) _lockPreview.SetSource(f, "image");
+                    else
+                    {
+                        _preview.SetSource(f, "image");
+                        if (_cfg.WallSlideshowOn && _cfg.WallActive) _wall.JumpToSlide(idx, _cfg);
+                    }
+                };
+                tile.DragOver += (s, e) =>
+                {
+                    var d = e.Data.GetData("YxSlideDrag") as int[];
+                    if (d != null && d.Length == 2 && d[0] == (isLock ? 1 : 0) && d[1] != idx)
+                    {
+                        e.Effects = DragDropEffects.Move;
+                        bd.SetResourceReference(Border.BorderBrushProperty, "AccentBrush");
+                        bd.BorderThickness = new Thickness(2);
+                    }
+                    else
+                    {
+                        e.Effects = DragDropEffects.None;
+                    }
+                    e.Handled = true;
+                };
+                tile.DragLeave += (s, e) =>
+                {
+                    bd.SetResourceReference(Border.BorderBrushProperty, "BorderBrush");
+                    bd.BorderThickness = new Thickness(1);
+                };
+                tile.Drop += (s, e) =>
+                {
+                    bd.SetResourceReference(Border.BorderBrushProperty, "BorderBrush");
+                    bd.BorderThickness = new Thickness(1);
+                    var d = e.Data.GetData("YxSlideDrag") as int[];
+                    if (d != null && d.Length == 2 && d[0] == (isLock ? 1 : 0) && d[1] != idx)
+                    {
+                        ReorderSlide(isLock, d[1], idx);
+                        Tip(string.Format("已将第 {0} 张移至第 {1} 张", d[1] + 1, idx + 1));
+                    }
+                    e.Handled = true;
+                };
 
                 var badge = new Border
                 {
@@ -2073,6 +2217,206 @@ namespace YxLiveWallpaper
             _syncingUi = prev;
         }
 
+        private Border BuildLockName3DPanel()
+        {
+            var box = new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(12, 10, 12, 10),
+                Margin = new Thickness(0, 10, 0, 2),
+            };
+            box.SetResourceReference(Border.BackgroundProperty, "Surface2Brush");
+            box.SetResourceReference(Border.BorderBrushProperty, "BorderBrush");
+
+            var sp = new StackPanel();
+            var nameRow = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+            nameRow.Children.Add(MakeLabel("锁屏 3D 旋转名字（居中正上方） "));
+            _lockNameBox.Width = 156;
+            _lockNameBox.Padding = new Thickness(7, 4, 7, 4);
+            _lockNameBox.Margin = new Thickness(0, 0, 8, 0);
+            _lockNameBox.ToolTip = "输入要在动态锁屏居中正上方 3D 旋转显示的名字（如 王云霄），留空则不显示";
+            _lockNameBox.SetResourceReference(TextBox.BackgroundProperty, "BgBaseBrush");
+            _lockNameBox.SetResourceReference(TextBox.ForegroundProperty, "TextStrongBrush");
+            _lockNameBox.SetResourceReference(TextBox.BorderBrushProperty, "BorderBrush");
+            _lockNameBox.SetResourceReference(TextBox.CaretBrushProperty, "AccentBrush");
+            _lockNameBox.KeyDown += (s, e) =>
+            {
+                if (e.Key == System.Windows.Input.Key.Enter) ApplyLockNameText((_lockNameBox.Text ?? "").Trim());
+            };
+            nameRow.Children.Add(_lockNameBox);
+
+            var applyNameBtn = MakeBtn("应用 3D 名字", true);
+            applyNameBtn.Padding = new Thickness(11, 5, 11, 5);
+            applyNameBtn.FontSize = 12.5;
+            applyNameBtn.Click += (s, e) => ApplyLockNameText((_lockNameBox.Text ?? "").Trim());
+            nameRow.Children.Add(applyNameBtn);
+
+            var clearNameBtn = MakeBtn("清空", false);
+            clearNameBtn.Padding = new Thickness(10, 5, 10, 5);
+            clearNameBtn.FontSize = 12.5;
+            clearNameBtn.Click += (s, e) => ApplyLockNameText("");
+            nameRow.Children.Add(clearNameBtn);
+            sp.Children.Add(nameRow);
+
+            var sizeRow = new WrapPanel { Margin = new Thickness(0, 8, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            sizeRow.Children.Add(MakeLabel("3D 字体大小 "));
+            var sizePresets = new object[]
+            {
+                new object[] { 36.0, "小 36" },
+                new object[] { 56.0, "中 56" },
+                new object[] { 76.0, "大 76" },
+                new object[] { 96.0, "超大 96" },
+            };
+            foreach (object[] pr in sizePresets)
+            {
+                double szVal = (double)pr[0];
+                var b = MakeChip((string)pr[1]);
+                b.Tag = szVal;
+                b.Padding = new Thickness(9, 4, 9, 4);
+                b.Margin = new Thickness(0, 0, 6, 4);
+                b.Click += (s, e) => SetLockNameFontSize(szVal);
+                _lockNameSizeBtns.Add(b);
+                sizeRow.Children.Add(b);
+            }
+            var sizeDownBtn = MakeBtn("A-", false);
+            sizeDownBtn.Padding = new Thickness(9, 4, 9, 4);
+            sizeDownBtn.FontSize = 12;
+            sizeDownBtn.Click += (s, e) => SetLockNameFontSize(_cfg.LockNameFontSize - 4.0);
+            var sizeUpBtn = MakeBtn("A+", false);
+            sizeUpBtn.Padding = new Thickness(9, 4, 9, 4);
+            sizeUpBtn.FontSize = 12;
+            sizeUpBtn.Click += (s, e) => SetLockNameFontSize(_cfg.LockNameFontSize + 4.0);
+            _lockNameSizeText.FontSize = 12.5;
+            _lockNameSizeText.VerticalAlignment = VerticalAlignment.Center;
+            _lockNameSizeText.Margin = new Thickness(4, 0, 0, 0);
+            _lockNameSizeText.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
+            sizeRow.Children.Add(sizeDownBtn);
+            sizeRow.Children.Add(sizeUpBtn);
+            sizeRow.Children.Add(_lockNameSizeText);
+            sp.Children.Add(sizeRow);
+
+            var speedRow = new WrapPanel { Margin = new Thickness(0, 6, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            speedRow.Children.Add(MakeLabel("3D 旋转速度 "));
+            var speedPresets = new object[]
+            {
+                new object[] { 0.0, "静止 0x" },
+                new object[] { 0.5, "慢速 0.5x" },
+                new object[] { 1.0, "标准 1x" },
+                new object[] { 1.8, "快速 1.8x" },
+                new object[] { 3.0, "疾速 3x" },
+            };
+            foreach (object[] spOpt in speedPresets)
+            {
+                double spVal = (double)spOpt[0];
+                var b = MakeChip((string)spOpt[1]);
+                b.Tag = spVal;
+                b.Padding = new Thickness(9, 4, 9, 4);
+                b.Margin = new Thickness(0, 0, 6, 4);
+                b.Click += (s, e) => SetLockNameSpinSpeed(spVal);
+                _lockNameSpeedBtns.Add(b);
+                speedRow.Children.Add(b);
+            }
+            var slowBtn = MakeBtn("减速", false);
+            slowBtn.Padding = new Thickness(9, 4, 9, 4);
+            slowBtn.FontSize = 12;
+            slowBtn.Click += (s, e) => SetLockNameSpinSpeed(Math.Round(_cfg.LockNameSpinSpeed - 0.2, 1));
+            var fastBtn = MakeBtn("加速", false);
+            fastBtn.Padding = new Thickness(9, 4, 9, 4);
+            fastBtn.FontSize = 12;
+            fastBtn.Click += (s, e) => SetLockNameSpinSpeed(Math.Round(_cfg.LockNameSpinSpeed + 0.2, 1));
+            _lockNameSpeedText.FontSize = 12.5;
+            _lockNameSpeedText.VerticalAlignment = VerticalAlignment.Center;
+            _lockNameSpeedText.Margin = new Thickness(4, 0, 0, 0);
+            _lockNameSpeedText.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
+            speedRow.Children.Add(slowBtn);
+            speedRow.Children.Add(fastBtn);
+            speedRow.Children.Add(_lockNameSpeedText);
+            sp.Children.Add(speedRow);
+
+            var pvBox = new Border
+            {
+                Height = 98,
+                Margin = new Thickness(0, 8, 0, 0),
+                CornerRadius = new CornerRadius(8),
+                BorderThickness = new Thickness(1),
+                Background = new SolidColorBrush(Color.FromRgb(10, 14, 22)),
+                ClipToBounds = true,
+            };
+            pvBox.SetResourceReference(Border.BorderBrushProperty, "BorderBrush");
+            var pvGrid = new Grid();
+            var pvTag = new TextBlock
+            {
+                Text = "实时 3D 效果预览",
+                FontSize = 11,
+                Margin = new Thickness(10, 6, 0, 0),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Top,
+                IsHitTestVisible = false,
+            };
+            pvTag.SetResourceReference(TextBlock.ForegroundProperty, "DimBrush");
+            _lockNamePreview.HorizontalAlignment = HorizontalAlignment.Center;
+            _lockNamePreview.VerticalAlignment = VerticalAlignment.Center;
+            pvGrid.Children.Add(_lockNamePreview);
+            pvGrid.Children.Add(pvTag);
+            pvBox.Child = pvGrid;
+            sp.Children.Add(pvBox);
+
+            box.Child = sp;
+            return box;
+        }
+
+        private void ApplyLockNameText(string name)
+        {
+            _cfg.LockNameText = (name ?? "").Trim();
+            ConfigStore.Save(_cfg);
+            SyncLockNameUi();
+            Tip(string.IsNullOrEmpty(_cfg.LockNameText) ? "已清空锁屏 3D 旋转名字" : ("已设置锁屏 3D 名字：" + _cfg.LockNameText));
+        }
+
+        private void SetLockNameFontSize(double size)
+        {
+            _cfg.LockNameFontSize = Math.Max(18.0, Math.Min(140.0, Math.Round(size)));
+            ConfigStore.Save(_cfg);
+            SyncLockNameUi();
+            Tip("3D 名字字体大小已设为 " + ((int)_cfg.LockNameFontSize) + " px");
+        }
+
+        private void SetLockNameSpinSpeed(double speed)
+        {
+            _cfg.LockNameSpinSpeed = Math.Max(0.0, Math.Min(5.0, Math.Round(speed, 1)));
+            ConfigStore.Save(_cfg);
+            SyncLockNameUi();
+            Tip(_cfg.LockNameSpinSpeed <= 0.01 ? "3D 名字旋转已设为静止" : ("3D 旋转速度已设为 " + _cfg.LockNameSpinSpeed.ToString("0.0") + "x"));
+        }
+
+        private void SyncLockNamePreview()
+        {
+            if (_lockNamePreview == null) return;
+            if (!IsVisible || WindowState == WindowState.Minimized || _pageMods.Visibility != Visibility.Visible)
+            {
+                _lockNamePreview.Stop();
+                return;
+            }
+            string previewText = string.IsNullOrWhiteSpace(_cfg.LockNameText) ? "" : _cfg.LockNameText;
+            _lockNamePreview.Configure(previewText, _cfg.LockNameFontSize, _cfg.LockNameSpinSpeed, _cfg.Theme, _cfg.FontKey, _cfg.CustomTextColor);
+        }
+
+        private void SyncLockNameUi()
+        {
+            bool prev = _syncingUi;
+            _syncingUi = true;
+            _lockNameBox.Text = _cfg.LockNameText ?? "";
+            double sz = Math.Max(18.0, Math.Min(140.0, _cfg.LockNameFontSize));
+            double spd = Math.Max(0.0, Math.Min(5.0, _cfg.LockNameSpinSpeed));
+            foreach (var b in _lockNameSizeBtns) UpdateChipVisual(b, Math.Abs((double)b.Tag - sz) < 0.5);
+            foreach (var b in _lockNameSpeedBtns) UpdateChipVisual(b, Math.Abs((double)b.Tag - spd) < 0.05);
+            _lockNameSizeText.Text = string.Format("{0:0} px", sz);
+            _lockNameSpeedText.Text = spd <= 0.01 ? "静止" : string.Format("{0:0.0}x", spd);
+            SyncLockNamePreview();
+            _syncingUi = prev;
+        }
+
         private void SyncLockTimeUi()
         {
             foreach (var b in _autoLockBtns)
@@ -2090,6 +2434,7 @@ namespace YxLiveWallpaper
             foreach (var b in _colorPresetBtns) UpdateChipVisual(b, string.Equals((string)b.Tag, _cfg.CustomTextColor, StringComparison.OrdinalIgnoreCase));
             foreach (var g in _glowLabels) g.SetThemeAndFont(_cfg.Theme, _cfg.FontKey, _cfg.CustomTextColor);
             foreach (var g in _previewGlows) g.SetThemeAndFont((string)g.Tag, _cfg.FontKey);
+            SyncLockNamePreview();
 
             ThemeManager.Palette fp;
             Color custom;

@@ -75,6 +75,9 @@ namespace YxLiveWallpaper
         public List<string> LockSlides { get; set; }
         public int LockSlideIntervalSec { get; set; }
         public string LockSlideEffect { get; set; }
+        public string LockNameText { get; set; }
+        public double LockNameFontSize { get; set; }
+        public double LockNameSpinSpeed { get; set; }
         public List<string> Musics { get; set; }
         public double MusicVolume { get; set; }
         public bool MusicOn { get; set; }
@@ -166,6 +169,9 @@ namespace YxLiveWallpaper
             LockSlides = new List<string>();
             LockSlideIntervalSec = 15;
             LockSlideEffect = "fade";
+            LockNameText = "";
+            LockNameFontSize = 56;
+            LockNameSpinSpeed = 1.0;
             LockFile = "";
             LockMediaType = "";
             LockFit = "cover";
@@ -260,6 +266,10 @@ namespace YxLiveWallpaper
             if (string.IsNullOrEmpty(cfg.WallSlideEffect)) cfg.WallSlideEffect = "fade";
             if (cfg.LockSlideIntervalSec <= 0) cfg.LockSlideIntervalSec = 15;
             if (string.IsNullOrEmpty(cfg.LockSlideEffect)) cfg.LockSlideEffect = "fade";
+            if (double.IsNaN(cfg.LockNameFontSize) || cfg.LockNameFontSize < 18) cfg.LockNameFontSize = 56;
+            if (cfg.LockNameFontSize > 140) cfg.LockNameFontSize = 140;
+            if (double.IsNaN(cfg.LockNameSpinSpeed) || cfg.LockNameSpinSpeed < 0) cfg.LockNameSpinSpeed = 1.0;
+            if (cfg.LockNameSpinSpeed > 5.0) cfg.LockNameSpinSpeed = 5.0;
             if (string.IsNullOrEmpty(cfg.Fit)) cfg.Fit = "cover";
             if (double.IsNaN(cfg.WallScrim) || cfg.WallScrim < 0) cfg.WallScrim = 0;
             if (cfg.WallScrim > 0.90) cfg.WallScrim = 0.90;

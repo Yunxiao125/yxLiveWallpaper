@@ -3,11 +3,43 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
+using System.Windows.Media.Imaging;
+using System.Windows.Media.Media3D;
 using System.Windows.Shapes;
 
 namespace YxLiveWallpaper
 {
+    internal struct GlowColorSpec
+    {
+        public Color Core, Stroke, Halo;
+        public bool DarkCore;
+
+        public static GlowColorSpec Resolve(string themeKey, string customColor)
+        {
+            string effectiveTheme = (!string.IsNullOrEmpty(customColor) && ThemeManager.Palettes.ContainsKey(customColor))
+                ? customColor
+                : themeKey;
+            var pal = ThemeManager.GetPalette(effectiveTheme);
+            var spec = new GlowColorSpec
+            {
+                Core = pal.GlowCore,
+                Stroke = pal.GlowStroke,
+                Halo = pal.GlowHalo,
+                DarkCore = pal.DarkCoreGlow,
+            };
+            Color custom;
+            if (!ThemeManager.Palettes.ContainsKey(customColor ?? "") && ThemeManager.TryParseColor(customColor, out custom))
+            {
+                spec.Core = (Color)ColorConverter.ConvertFromString("#08090B");
+                spec.Stroke = custom;
+                spec.Halo = custom;
+                spec.DarkCore = true;
+            }
+            return spec;
+        }
+    }
     public class GlowTextControl : Grid
     {
         private readonly System.Windows.Shapes.Path _haloPath = new System.Windows.Shapes.Path();
@@ -74,10 +106,6 @@ namespace YxLiveWallpaper
                 return;
             }
 
-            string effectiveTheme = (!string.IsNullOrEmpty(_customColor) && ThemeManager.Palettes.ContainsKey(_customColor))
-                ? _customColor
-                : _themeKey;
-            var pal = ThemeManager.GetPalette(effectiveTheme);
             var ff = ThemeManager.BuildFontFamily(_fontKey);
             var tf = new Typeface(ff, FontStyles.Normal, _fontWeight, FontStretches.Normal);
             var ft = new FormattedText(
@@ -92,22 +120,13 @@ namespace YxLiveWallpaper
             var geo = ft.BuildGeometry(new Point(0, 0));
             geo.Freeze();
 
+            var spec = GlowColorSpec.Resolve(_themeKey, _customColor);
             double stroke = Math.Max(0.45, Math.Min(1.7, _fontSize * 0.032)) * _strokeScale;
-            Color cCore = pal.GlowCore, cStroke = pal.GlowStroke, cHalo = pal.GlowHalo;
-            bool darkCore = pal.DarkCoreGlow;
-            Color custom;
-            if (!ThemeManager.Palettes.ContainsKey(_customColor ?? "") && ThemeManager.TryParseColor(_customColor, out custom))
-            {
-                cCore = (Color)ColorConverter.ConvertFromString("#08090B");
-                cStroke = custom;
-                cHalo = custom;
-                darkCore = true;
-            }
-            if (!darkCore) stroke = Math.Max(0.25, stroke * 0.35);
+            if (!spec.DarkCore) stroke = Math.Max(0.25, stroke * 0.35);
 
-            var haloBrush = new SolidColorBrush(cHalo); haloBrush.Freeze();
-            var strokeBrush = new SolidColorBrush(cStroke); strokeBrush.Freeze();
-            var coreBrush = new SolidColorBrush(cCore); coreBrush.Freeze();
+            var haloBrush = new SolidColorBrush(spec.Halo); haloBrush.Freeze();
+            var strokeBrush = new SolidColorBrush(spec.Stroke); strokeBrush.Freeze();
+            var coreBrush = new SolidColorBrush(spec.Core); coreBrush.Freeze();
 
             double haloBlur = Math.Max(2.2, Math.Min(9.0, _fontSize * 0.13));
             double rimBlur = Math.Max(2.0, Math.Min(8.0, _fontSize * 0.11));
@@ -116,7 +135,7 @@ namespace YxLiveWallpaper
             _haloPath.Stroke = haloBrush;
             _haloPath.StrokeThickness = stroke * 1.45;
             _haloPath.Fill = null;
-            _haloPath.Opacity = darkCore ? 0.65 : 0.4;
+            _haloPath.Opacity = spec.DarkCore ? 0.65 : 0.4;
             _haloPath.Effect = new BlurEffect { Radius = haloBlur };
 
             _mainPath.Data = geo;
@@ -125,14 +144,180 @@ namespace YxLiveWallpaper
             _mainPath.StrokeThickness = stroke;
             _mainPath.Effect = new DropShadowEffect
             {
-                Color = cHalo,
+                Color = spec.Halo,
                 BlurRadius = rimBlur,
                 ShadowDepth = 0,
-                Opacity = darkCore ? 0.72 : 0.42,
+                Opacity = spec.DarkCore ? 0.72 : 0.42,
             };
 
             Width = Math.Ceiling(ft.Width) + 6;
             Height = Math.Ceiling(ft.Height) + 4;
+        }
+    }
+
+    public class SpinName3DControl : Grid
+    {
+        private readonly Viewport3D _vp = new Viewport3D();
+        private AxisAngleRotation3D _spinRot;
+        private double _displayScale = 1.0;
+
+        public SpinName3DControl(double displayScale = 1.0)
+        {
+            _displayScale = displayScale;
+            IsHitTestVisible = false;
+            ClipToBounds = false;
+            Children.Add(_vp);
+        }
+
+        public void Stop()
+        {
+            if (_spinRot != null)
+            {
+                try { _spinRot.BeginAnimation(AxisAngleRotation3D.AngleProperty, null); } catch { }
+            }
+        }
+
+        public void Configure(string text, double fontSize, double spinSpeed, string themeKey, string fontKey, string customColor)
+        {
+            Stop();
+            _vp.Children.Clear();
+            string clean = (text ?? "").Trim();
+            if (string.IsNullOrEmpty(clean))
+            {
+                Visibility = Visibility.Collapsed;
+                Width = 0;
+                Height = 0;
+                return;
+            }
+            Visibility = Visibility.Visible;
+
+            double fs = Math.Max(20.0, Math.Min(130.0, fontSize)) * _displayScale;
+            var spec = GlowColorSpec.Resolve(themeKey, customColor);
+            var ff = ThemeManager.BuildFontFamily(fontKey);
+            var tf = new Typeface(ff, FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
+            var ft = new FormattedText(clean, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, tf, fs, Brushes.White, 1.0);
+            var geo = ft.BuildGeometry(new Point(0, 0));
+            geo.Freeze();
+
+            double padX = Math.Max(18, fs * 0.35);
+            double padY = Math.Max(14, fs * 0.28);
+            double wPx = Math.Ceiling(ft.WidthIncludingTrailingWhitespace + padX * 2);
+            double hPx = Math.Ceiling(ft.Height + padY * 2);
+
+            double strokeW = Math.Max(1.0, fs * 0.036);
+            if (!spec.DarkCore) strokeW = Math.Max(0.6, strokeW * 0.55);
+
+            var haloC = Color.FromArgb(140, spec.Halo.R, spec.Halo.G, spec.Halo.B);
+            var haloBrush = new SolidColorBrush(haloC); haloBrush.Freeze();
+            var strokeBrush = new SolidColorBrush(spec.Stroke); strokeBrush.Freeze();
+            var coreBrush = new SolidColorBrush(spec.Core); coreBrush.Freeze();
+            var rimBrush = new SolidColorBrush(Color.FromArgb(225, spec.Halo.R, spec.Halo.G, spec.Halo.B)); rimBrush.Freeze();
+
+            var frontTex = RenderLayerTexture(geo, wPx, hPx, padX, padY, coreBrush, strokeBrush, strokeW, haloBrush, strokeW * 2.2);
+            var bodyTex = RenderLayerTexture(geo, wPx, hPx, padX, padY, rimBrush, rimBrush, strokeW * 1.15, haloBrush, strokeW * 1.6);
+
+            double vpW = Math.Max(120, Math.Min(1520, wPx * 1.38));
+            double vpH = Math.Max(56, Math.Min(380, hPx * 1.48));
+            Width = vpW;
+            Height = vpH;
+            _vp.Width = vpW;
+            _vp.Height = vpH;
+
+            double hh = 0.62;
+            double hw = hh * (wPx / Math.Max(1.0, hPx));
+            double vpAspect = vpW / Math.Max(1.0, vpH);
+            double halfFovRad = 20.0 * Math.PI / 180.0;
+            double needZVert = (hh * 1.35) / Math.Tan(halfFovRad);
+            double maxRadius = Math.Sqrt(hw * hw + 0.08 * 0.08);
+            double needZHorz = (maxRadius * 1.18) / (Math.Tan(halfFovRad) * Math.Max(0.35, vpAspect));
+            double camZ = Math.Max(3.2, Math.Max(needZVert, needZHorz));
+
+            _vp.Camera = new PerspectiveCamera(new Point3D(0, 0, camZ), new Vector3D(0, 0, -1), new Vector3D(0, 1, 0), 40);
+
+            var grp = new Model3DGroup();
+            grp.Children.Add(new AmbientLight(Color.FromRgb(235, 235, 235)));
+            grp.Children.Add(new DirectionalLight(Colors.White, new Vector3D(0.25, -0.35, -1.0)));
+
+            var frontMat = new MaterialGroup();
+            var frontImgBrush = new ImageBrush(frontTex); frontImgBrush.Freeze();
+            frontMat.Children.Add(new DiffuseMaterial(frontImgBrush));
+            frontMat.Children.Add(new EmissiveMaterial(frontImgBrush));
+
+            var bodyMat = new MaterialGroup();
+            var bodyImgBrush = new ImageBrush(bodyTex); bodyImgBrush.Freeze();
+            bodyMat.Children.Add(new DiffuseMaterial(bodyImgBrush));
+            bodyMat.Children.Add(new SpecularMaterial(new SolidColorBrush(Color.FromArgb(140, 255, 255, 255)), 24));
+
+            // 9 volumetric slices give authentic 3D extruded depth from side angles
+            for (int i = -3; i <= 3; i++)
+            {
+                double z = i * 0.012;
+                grp.Children.Add(new GeometryModel3D(MakeQuad(hw, hh, z, false), bodyMat));
+                grp.Children.Add(new GeometryModel3D(MakeQuad(hw, hh, z, true), bodyMat));
+            }
+            grp.Children.Add(new GeometryModel3D(MakeQuad(hw, hh, 0.048, false), frontMat));
+            grp.Children.Add(new GeometryModel3D(MakeQuad(hw, hh, -0.048, true), frontMat));
+
+            _spinRot = new AxisAngleRotation3D(new Vector3D(0, 1, 0), 0);
+            var tg = new Transform3DGroup();
+            tg.Children.Add(new RotateTransform3D(_spinRot));
+            tg.Children.Add(new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(1, 0, 0), 9)));
+            grp.Transform = tg;
+
+            _vp.Children.Add(new ModelVisual3D { Content = grp });
+
+            if (spinSpeed > 0.01)
+            {
+                double secPerRev = Math.Max(0.7, 4.5 / Math.Min(5.0, spinSpeed));
+                var anim = new DoubleAnimation(0, 360, TimeSpan.FromSeconds(secPerRev))
+                {
+                    RepeatBehavior = RepeatBehavior.Forever,
+                };
+                _spinRot.BeginAnimation(AxisAngleRotation3D.AngleProperty, anim);
+            }
+        }
+
+        private static RenderTargetBitmap RenderLayerTexture(Geometry geo, double wPx, double hPx, double padX, double padY, Brush fill, Brush stroke, double strokeW, Brush haloBrush, double haloW)
+        {
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen())
+            {
+                dc.PushTransform(new TranslateTransform(padX, padY));
+                dc.DrawGeometry(null, new Pen(haloBrush, haloW) { LineJoin = PenLineJoin.Round }, geo);
+                dc.DrawGeometry(fill, new Pen(stroke, strokeW) { LineJoin = PenLineJoin.Round }, geo);
+            }
+            int pxW = Math.Max(16, (int)Math.Ceiling(wPx * 2.0));
+            int pxH = Math.Max(16, (int)Math.Ceiling(hPx * 2.0));
+            var rtb = new RenderTargetBitmap(pxW, pxH, 192, 192, PixelFormats.Pbgra32);
+            rtb.Render(dv);
+            rtb.Freeze();
+            return rtb;
+        }
+
+        private static MeshGeometry3D MakeQuad(double hw, double hh, double z, bool flipBack)
+        {
+            var m = new MeshGeometry3D();
+            m.Positions.Add(new Point3D(-hw, hh, z));
+            m.Positions.Add(new Point3D(hw, hh, z));
+            m.Positions.Add(new Point3D(hw, -hh, z));
+            m.Positions.Add(new Point3D(-hw, -hh, z));
+            if (!flipBack)
+            {
+                m.TextureCoordinates.Add(new Point(0, 0));
+                m.TextureCoordinates.Add(new Point(1, 0));
+                m.TextureCoordinates.Add(new Point(1, 1));
+                m.TextureCoordinates.Add(new Point(0, 1));
+                m.TriangleIndices = new Int32Collection(new[] { 0, 3, 2, 0, 2, 1 });
+            }
+            else
+            {
+                m.TextureCoordinates.Add(new Point(1, 0));
+                m.TextureCoordinates.Add(new Point(0, 0));
+                m.TextureCoordinates.Add(new Point(0, 1));
+                m.TextureCoordinates.Add(new Point(1, 1));
+                m.TriangleIndices = new Int32Collection(new[] { 0, 1, 2, 0, 2, 3 });
+            }
+            return m;
         }
     }
 }
