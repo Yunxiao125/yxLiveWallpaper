@@ -6,8 +6,8 @@
 
 前往 [Releases 页面](https://github.com/Yunxiao125/yxLiveWallpaper/releases/latest) 下载最新版本：
 
-- `yxLiveWallpaper Setup 3.6.3.exe`：Windows 安装包（自动创建桌面与开始菜单快捷方式，带卸载程序）
-- `yxLiveWallpaper 3.6.3.exe`：单文件便携版（无需安装，双击即用；启动新版本会自动创建/更新桌面快捷方式）
+- `yxLiveWallpaper Setup 3.6.4.exe`：Windows 安装包（自动创建桌面与开始菜单快捷方式，带卸载程序）
+- `yxLiveWallpaper 3.6.4.exe`：单文件便携版（无需安装，双击即用；启动新版本会自动创建/更新桌面快捷方式）
 
 > 运行环境：Windows 10 / 11（64 位），系统自带 `.NET Framework 4.8`。首次运行会自动解压内置 `libmpv-2.dll` 至 `%LocalAppData%\yxLiveWallpaper\bin`。
 
@@ -34,5 +34,5 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
 - **产物 (`dist/`)**:
-  - `yxLiveWallpaper Setup 3.6.3.exe`: Windows 安装包（支持桌面与开始菜单快捷方式、卸载程序）
-  - `yxLiveWallpaper 3.6.3.exe`: 单文件便携版（无需安装，双击即用；每次构建或新版本启动都会自动创建/更新桌面快捷方式；内置单进程 `libmpv-2.dll`，任务管理器合并为单一进程显示）
+  - `yxLiveWallpaper Setup 3.6.4.exe`: Windows 安装包（支持桌面与开始菜单快捷方式、卸载程序）
+  - `yxLiveWallpaper 3.6.4.exe`: 单文件便携版（无需安装，双击即用；每次构建或新版本启动都会自动创建/更新桌面快捷方式；内置单进程 `libmpv-2.dll`，任务管理器合并为单一进程显示）

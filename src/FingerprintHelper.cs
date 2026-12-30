@@ -18,8 +18,7 @@ namespace YxLiveWallpaper
         private const uint WINBIO_TYPE_FINGERPRINT = 0x00000008;
         private const uint WINBIO_POOL_SYSTEM = 1;
         private const uint WINBIO_FLAG_DEFAULT = 0;
-        private const uint WINBIO_ID_TYPE_SID = 3;
-        private const byte WINBIO_SUBFACTOR_ANY = 0xFF;
+        internal const uint WINBIO_ID_TYPE_SID = 3;
 
         internal const int WINBIO_E_CANCELED = unchecked((int)0x80098004);
         internal const int WINBIO_E_NO_MATCH = unchecked((int)0x80098005);
@@ -50,16 +49,22 @@ namespace YxLiveWallpaper
         internal static extern int WinBioEnumEnrollments(UIntPtr SessionHandle, uint UnitId, ref WINBIO_IDENTITY Identity, out IntPtr SubFactorArray, out UIntPtr SubFactorCount);
 
         [DllImport("winbio.dll")]
-        internal static extern int WinBioVerify(UIntPtr SessionHandle, ref WINBIO_IDENTITY Identity, byte SubFactor, out uint UnitId, [MarshalAs(UnmanagedType.U1)] out bool Match, out uint RejectDetail);
+        internal static extern int WinBioIdentify(UIntPtr SessionHandle, out uint UnitId, IntPtr IdentityBuffer, out byte SubFactor, out uint RejectDetail);
 
         [DllImport("winbio.dll")]
         internal static extern int WinBioFree(IntPtr Address);
 
-        internal static WINBIO_IDENTITY BuildCurrentUserIdentity()
+        internal static byte[] GetCurrentUserSidBytes()
         {
             var sid = WindowsIdentity.GetCurrent().User;
             byte[] raw = new byte[sid.BinaryLength];
             sid.GetBinaryForm(raw, 0);
+            return raw;
+        }
+
+        internal static WINBIO_IDENTITY BuildCurrentUserIdentity()
+        {
+            byte[] raw = GetCurrentUserSidBytes();
             var id = new WINBIO_IDENTITY
             {
                 Type = WINBIO_ID_TYPE_SID,
@@ -68,6 +73,20 @@ namespace YxLiveWallpaper
             };
             Buffer.BlockCopy(raw, 0, id.AccountSidData, 0, Math.Min(raw.Length, 68));
             return id;
+        }
+
+        internal static bool MatchesUserSid(IntPtr idBuf, byte[] expectedSid)
+        {
+            if (idBuf == IntPtr.Zero || expectedSid == null || expectedSid.Length == 0) return false;
+            uint idType = (uint)Marshal.ReadInt32(idBuf, 0);
+            if (idType != WINBIO_ID_TYPE_SID) return false;
+            uint sidLen = (uint)Marshal.ReadInt32(idBuf, 4);
+            if (sidLen != (uint)expectedSid.Length || sidLen > 68) return false;
+            for (int i = 0; i < expectedSid.Length; i++)
+            {
+                if (Marshal.ReadByte(idBuf, 8 + i) != expectedSid[i]) return false;
+            }
+            return true;
         }
 
         public static FingerprintStatus ProbeStatus()
@@ -167,38 +186,47 @@ namespace YxLiveWallpaper
                 try { onAvailable(); } catch { }
             }
 
+            IntPtr idBuf = Marshal.AllocHGlobal(80);
             try
             {
-                var id = FingerprintHelper.BuildCurrentUserIdentity();
+                byte[] userSid = FingerprintHelper.GetCurrentUserSidBytes();
                 int consecutiveFails = 0;
                 while (!_stopped)
                 {
+                    for (int b = 0; b < 80; b++) Marshal.WriteByte(idBuf, b, 0);
                     uint unitId;
-                    bool match;
+                    byte subFactor;
                     uint reject;
-                    int vhr = FingerprintHelper.WinBioVerify(sess, ref id, 0xFF, out unitId, out match, out reject);
+                    int vhr = FingerprintHelper.WinBioIdentify(sess, out unitId, idBuf, out subFactor, out reject);
                     if (_stopped || vhr == FingerprintHelper.WINBIO_E_CANCELED) break;
 
-                    if (vhr == 0 && match)
+                    if (vhr == 0)
                     {
-                        if (onMatch != null) onMatch();
-                        break;
+                        if (FingerprintHelper.MatchesUserSid(idBuf, userSid))
+                        {
+                            if (onMatch != null) onMatch();
+                            break;
+                        }
+                        consecutiveFails = 0;
+                        if (onErrorHint != null) onErrorHint("该指纹不属于当前账户，请重试");
+                        Thread.Sleep(220);
                     }
-                    if (vhr == FingerprintHelper.WINBIO_E_NO_MATCH || (vhr == 0 && !match))
+                    else if (vhr == FingerprintHelper.WINBIO_E_NO_MATCH)
                     {
                         consecutiveFails = 0;
-                        if (onErrorHint != null) onErrorHint("指纹不匹配，请重试");
+                        if (onErrorHint != null) onErrorHint("指纹未匹配，请调整角度重按");
                         Thread.Sleep(180);
                     }
                     else if (vhr == FingerprintHelper.WINBIO_E_BAD_CAPTURE)
                     {
                         consecutiveFails = 0;
-                        if (onErrorHint != null) onErrorHint("指纹识别不清，请重按传感器");
+                        if (onErrorHint != null) onErrorHint("识别不清，请擦净手指重按传感器");
                         Thread.Sleep(180);
                     }
                     else
                     {
                         consecutiveFails++;
+                        if (onErrorHint != null) onErrorHint("指纹检测异常 (0x" + vhr.ToString("X8") + ")，请用 PIN 解锁");
                         if (consecutiveFails >= 5) break;
                         Thread.Sleep(450);
                     }
@@ -209,6 +237,7 @@ namespace YxLiveWallpaper
             }
             finally
             {
+                Marshal.FreeHGlobal(idBuf);
                 lock (_sync)
                 {
                     if (_session == sess) _session = UIntPtr.Zero;
