@@ -157,6 +157,11 @@ namespace YxLiveWallpaper
 
     public class SpinName3DControl : Grid
     {
+        private readonly Viewbox _vb = new Viewbox
+        {
+            Stretch = Stretch.Uniform,
+            StretchDirection = StretchDirection.DownOnly,
+        };
         private readonly Viewport3D _vp = new Viewport3D();
         private AxisAngleRotation3D _spinRot;
         private double _displayScale = 1.0;
@@ -166,7 +171,8 @@ namespace YxLiveWallpaper
             _displayScale = displayScale;
             IsHitTestVisible = false;
             ClipToBounds = false;
-            Children.Add(_vp);
+            _vb.Child = _vp;
+            Children.Add(_vb);
         }
 
         public void Stop()
@@ -185,17 +191,23 @@ namespace YxLiveWallpaper
             if (string.IsNullOrEmpty(clean))
             {
                 Visibility = Visibility.Collapsed;
-                Width = 0;
-                Height = 0;
+                _vp.Width = 0;
+                _vp.Height = 0;
                 return;
             }
             Visibility = Visibility.Visible;
 
-            double fs = Math.Max(20.0, Math.Min(130.0, fontSize)) * _displayScale;
+            double fs = Math.Max(18.0, Math.Min(140.0, fontSize)) * _displayScale;
             var spec = GlowColorSpec.Resolve(themeKey, customColor);
             var ff = ThemeManager.BuildFontFamily(fontKey);
             var tf = new Typeface(ff, FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
             var ft = new FormattedText(clean, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, tf, fs, Brushes.White, 1.0);
+            double maxSingleLineW = Math.Max(680.0, 1280.0 * _displayScale);
+            if (clean.IndexOf('\n') >= 0 || ft.WidthIncludingTrailingWhitespace > maxSingleLineW)
+            {
+                ft.MaxTextWidth = maxSingleLineW;
+                ft.TextAlignment = TextAlignment.Center;
+            }
             var geo = ft.BuildGeometry(new Point(0, 0));
             geo.Freeze();
 
@@ -222,23 +234,25 @@ namespace YxLiveWallpaper
             var frontTex = RenderLayerTexture(geo, wPx, hPx, shiftX, shiftY, coreBrush, strokeBrush, strokeW, haloBrush, strokeW * 2.2);
             var bodyTex = RenderLayerTexture(geo, wPx, hPx, shiftX, shiftY, rimBrush, rimBrush, strokeW * 1.15, haloBrush, strokeW * 1.6);
 
-            double vpW = Math.Max(120, Math.Min(1520, wPx * 1.38));
-            double vpH = Math.Max(56, Math.Min(380, hPx * 1.48));
-            Width = vpW;
-            Height = vpH;
+            double vpW = Math.Max(120, wPx * 1.38);
+            double vpH = Math.Max(56, hPx * 1.44);
             _vp.Width = vpW;
             _vp.Height = vpH;
 
             double hh = 0.62;
             double hw = hh * (wPx / Math.Max(1.0, hPx));
             double vpAspect = vpW / Math.Max(1.0, vpH);
-            double halfFovRad = 20.0 * Math.PI / 180.0;
-            double needZVert = (hh * 1.35) / Math.Tan(halfFovRad);
-            double maxRadius = Math.Sqrt(hw * hw + 0.08 * 0.08);
-            double needZHorz = (maxRadius * 1.18) / (Math.Tan(halfFovRad) * Math.Max(0.35, vpAspect));
-            double camZ = Math.Max(3.2, Math.Max(needZVert, needZHorz));
+            double fovXDeg = 32.0;
+            double halfFovXRad = (fovXDeg * 0.5) * Math.PI / 180.0;
+            double tanX = Math.Tan(halfFovXRad);
+            double sinX = Math.Sin(halfFovXRad);
+            double tanY = tanX / Math.Max(0.25, vpAspect);
+            double rXZ = Math.Sqrt(hw * hw + 0.055 * 0.055);
+            double needZHorz = Math.Max((hw * 1.38) / tanX, (rXZ / sinX) * 1.15);
+            double needZVert = rXZ + (hh * 1.18) / tanY;
+            double camZ = Math.Max(4.2, Math.Max(needZHorz, needZVert));
 
-            _vp.Camera = new PerspectiveCamera(new Point3D(0, 0, camZ), new Vector3D(0, 0, -1), new Vector3D(0, 1, 0), 40);
+            _vp.Camera = new PerspectiveCamera(new Point3D(0, 0, camZ), new Vector3D(0, 0, -1), new Vector3D(0, 1, 0), fovXDeg);
 
             var grp = new Model3DGroup();
             grp.Children.Add(new AmbientLight(Color.FromRgb(235, 235, 235)));
@@ -291,6 +305,8 @@ namespace YxLiveWallpaper
 
         private static RenderTargetBitmap RenderLayerTexture(Geometry geo, double wPx, double hPx, double shiftX, double shiftY, Brush fill, Brush stroke, double strokeW, Brush haloBrush, double haloW)
         {
+            double maxDim = Math.Max(wPx, hPx);
+            double dpr = maxDim > 1400.0 ? Math.Max(1.0, Math.Min(2.0, 2800.0 / maxDim)) : 2.0;
             var dv = new DrawingVisual();
             using (var dc = dv.RenderOpen())
             {
@@ -298,9 +314,9 @@ namespace YxLiveWallpaper
                 dc.DrawGeometry(null, new Pen(haloBrush, haloW) { LineJoin = PenLineJoin.Round }, geo);
                 dc.DrawGeometry(fill, new Pen(stroke, strokeW) { LineJoin = PenLineJoin.Round }, geo);
             }
-            int pxW = Math.Max(16, (int)Math.Ceiling(wPx * 2.0));
-            int pxH = Math.Max(16, (int)Math.Ceiling(hPx * 2.0));
-            var rtb = new RenderTargetBitmap(pxW, pxH, 192, 192, PixelFormats.Pbgra32);
+            int pxW = Math.Max(16, (int)Math.Ceiling(wPx * dpr));
+            int pxH = Math.Max(16, (int)Math.Ceiling(hPx * dpr));
+            var rtb = new RenderTargetBitmap(pxW, pxH, 96.0 * dpr, 96.0 * dpr, PixelFormats.Pbgra32);
             rtb.Render(dv);
             rtb.Freeze();
             return rtb;

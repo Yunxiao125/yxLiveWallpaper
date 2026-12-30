@@ -16,7 +16,7 @@ namespace YxLiveWallpaper
 {
     public class MainWindow : Window
     {
-        public const string AppVersion = "3.6.1";
+        public const string AppVersion = "3.6.2";
         private readonly AppConfig _cfg;
         private readonly WallpaperManager _wall;
         private readonly LockManager _lock;
@@ -2234,10 +2234,10 @@ namespace YxLiveWallpaper
             var sp = new StackPanel();
             var nameRow = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
             nameRow.Children.Add(MakeLabel("锁屏 3D 旋转名字（居中正上方） "));
-            _lockNameBox.Width = 156;
+            _lockNameBox.Width = 220;
             _lockNameBox.Padding = new Thickness(7, 4, 7, 4);
             _lockNameBox.Margin = new Thickness(0, 0, 8, 0);
-            _lockNameBox.ToolTip = "输入要在动态锁屏居中正上方 3D 旋转显示的名字（如 王云霄），留空则不显示";
+            _lockNameBox.ToolTip = "输入要在动态锁屏上 3D 旋转显示的名字、拼音或一句话，留空则不显示";
             _lockNameBox.SetResourceReference(TextBox.BackgroundProperty, "BgBaseBrush");
             _lockNameBox.SetResourceReference(TextBox.ForegroundProperty, "TextStrongBrush");
             _lockNameBox.SetResourceReference(TextBox.BorderBrushProperty, "BorderBrush");
@@ -2418,6 +2418,12 @@ namespace YxLiveWallpaper
             pvTag.SetResourceReference(TextBlock.ForegroundProperty, "DimBrush");
             _lockNamePreview.HorizontalAlignment = HorizontalAlignment.Center;
             _lockNamePreview.VerticalAlignment = VerticalAlignment.Center;
+            _lockNamePreview.Margin = new Thickness(14, 14, 14, 6);
+            pvGrid.SizeChanged += (s, e) =>
+            {
+                _lockNamePreview.MaxWidth = Math.Max(120.0, e.NewSize.Width - 28.0);
+                _lockNamePreview.MaxHeight = Math.Max(56.0, e.NewSize.Height - 20.0);
+            };
             pvGrid.Children.Add(_lockNamePreview);
             pvGrid.Children.Add(pvTag);
             pvBox.Child = pvGrid;

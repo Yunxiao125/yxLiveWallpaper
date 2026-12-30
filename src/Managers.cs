@@ -810,6 +810,11 @@ namespace YxLiveWallpaper
                 _name3D.Margin = new Thickness(0, 38, 0, 0);
                 _name3D.RenderTransform = new TranslateTransform(ox, oy);
                 _name3D.Configure(cfg.LockNameText, cfg.LockNameFontSize, cfg.LockNameSpinSpeed, cfg.Theme, cfg.FontKey, cfg.CustomTextColor);
+                root.SizeChanged += (s, e) =>
+                {
+                    _name3D.MaxWidth = Math.Max(300.0, e.NewSize.Width * 0.94);
+                    _name3D.MaxHeight = Math.Max(120.0, e.NewSize.Height * 0.45);
+                };
                 root.Children.Add(_name3D);
             }
 
