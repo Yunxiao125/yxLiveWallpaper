@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -20,6 +21,7 @@ namespace YxLiveWallpaper
         private DispatcherTimer _gifTimer;
         private string _curFile = "";
         private string _curType = "";
+        private int _slideEpoch;
         private bool _disposed;
 
         public MediaCanvas()
@@ -188,8 +190,71 @@ namespace YxLiveWallpaper
             catch { return null; }
         }
 
+        public void SetSlideImage(string file, string fit, string effect)
+        {
+            if (_disposed || string.IsNullOrEmpty(file) || !File.Exists(file)) return;
+            Stretch stretch = ToStretch(fit);
+            int epoch = ++_slideEpoch;
+
+            if (_image == null)
+            {
+                Clear();
+                _curFile = file;
+                _curType = "image";
+                int maxW = (int)Math.Max(1280, SystemParameters.PrimaryScreenWidth);
+                BitmapSource bmp = WpfSlideAnimator.LoadWpfImage(file, maxW);
+                if (bmp == null) return;
+                _image = new Image { Source = bmp, Stretch = stretch };
+                RenderOptions.SetBitmapScalingMode(_image, BitmapScalingMode.HighQuality);
+                Children.Add(_image);
+                return;
+            }
+
+            if (string.Equals(_curFile, file, StringComparison.OrdinalIgnoreCase))
+            {
+                _image.Stretch = stretch;
+                return;
+            }
+
+            int decodeW = (int)Math.Max(1280, ActualWidth > 0 ? ActualWidth : SystemParameters.PrimaryScreenWidth);
+            string concrete = TransitionKinds.Resolve(effect);
+            Task.Run(() => WpfSlideAnimator.LoadWpfImage(file, decodeW)).ContinueWith(t =>
+            {
+                BitmapSource bmp = t.Result;
+                if (bmp == null || _disposed || epoch != _slideEpoch) return;
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (_disposed || epoch != _slideEpoch) return;
+                    if (_gifTimer != null) { _gifTimer.Stop(); _gifTimer = null; }
+                    if (_gifBitmap != null) { try { ImageAnimator.StopAnimate(_gifBitmap, (s, e) => { }); } catch { } _gifBitmap.Dispose(); _gifBitmap = null; }
+                    _gifWb = null;
+                    if (_video != null) { try { _video.Stop(); _video.Close(); } catch { } Children.Remove(_video); _video = null; }
+
+                    Image oldImg = _image;
+                    var nextImg = new Image { Source = bmp, Stretch = stretch };
+                    RenderOptions.SetBitmapScalingMode(nextImg, BitmapScalingMode.HighQuality);
+                    Children.Add(nextImg);
+                    _image = nextImg;
+                    _curFile = file;
+                    _curType = "image";
+
+                    WpfSlideAnimator.Transition(this, nextImg, oldImg, concrete, () =>
+                    {
+                        if (_disposed) return;
+                        if (oldImg != null && Children.Contains(oldImg)) Children.Remove(oldImg);
+                        for (int i = Children.Count - 1; i >= 0; i--)
+                        {
+                            var child = Children[i];
+                            if (child != _image) Children.RemoveAt(i);
+                        }
+                    });
+                }));
+            });
+        }
+
         public void Clear()
         {
+            _slideEpoch++;
             if (_gifTimer != null) { _gifTimer.Stop(); _gifTimer = null; }
             if (_gifBitmap != null) { try { ImageAnimator.StopAnimate(_gifBitmap, (s, e) => { }); } catch { } _gifBitmap.Dispose(); _gifBitmap = null; }
             _gifWb = null;

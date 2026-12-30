@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
@@ -47,6 +48,13 @@ namespace YxLiveWallpaper
         private double _scrimOpacity;
         private System.Drawing.Image _img;
         private Forms.Timer _gifTimer;
+        private PreFittedSlide _curSlide;
+        private PreFittedSlide _prevSlide;
+        private Forms.Timer _transTimer;
+        private DateTime _transStart;
+        private double _transProgress = 1.0;
+        private string _transEffect = "fade";
+        private int _slideEpoch;
         private string _curFile = "";
         private string _curMediaType = "";
         private string _curImgFile = "";
@@ -54,7 +62,7 @@ namespace YxLiveWallpaper
 
         public string CurrentFile { get { return _curFile; } }
         public string CurrentMediaType { get { return _curMediaType; } }
-        public bool IsVideoReady { get { return !MediaKinds.UsesMpv(_curFile, _curMediaType) || _mpv.IsFrameReady(); } }
+        public bool IsVideoReady { get { return _curSlide != null || !MediaKinds.UsesMpv(_curFile, _curMediaType) || _mpv.IsFrameReady(); } }
         public void SetPaused(bool paused) { _mpv.SetPause(paused); }
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -124,6 +132,8 @@ namespace YxLiveWallpaper
 
         public void ApplyMedia(string file, string mediaType, string fit, bool muted, double volume)
         {
+            _slideEpoch++;
+            ClearSlides();
             _curFile = file ?? "";
             _curMediaType = mediaType ?? "";
             _fit = string.IsNullOrEmpty(fit) ? "cover" : fit;
@@ -167,14 +177,123 @@ namespace YxLiveWallpaper
             UpdateScrimLayer();
         }
 
+        public void ApplySlide(string file, string fit, string effect, bool animate)
+        {
+            if (string.IsNullOrEmpty(file) || !File.Exists(file)) return;
+            _fit = string.IsNullOrEmpty(fit) ? "cover" : fit;
+            _videoHost.Visible = false;
+            ClearImage();
+
+            int epoch = ++_slideEpoch;
+            int w = Math.Max(1, PhysBounds.Width);
+            int h = Math.Max(1, PhysBounds.Height);
+            string resolved = TransitionKinds.Resolve(effect);
+
+            if (!animate || _curSlide == null)
+            {
+                var next = PreFittedSlide.Create(file, _fit, w, h);
+                if (next == null) return;
+                StopTransTimer();
+                if (_prevSlide != null) { _prevSlide.Dispose(); _prevSlide = null; }
+                if (_curSlide != null) { _curSlide.Dispose(); }
+                _curSlide = next;
+                _curFile = file;
+                _curMediaType = "image";
+                _transProgress = 1.0;
+                Invalidate();
+                Update();
+                _mpv.Stop();
+                UpdateScrimLayer();
+                return;
+            }
+
+            if (string.Equals(_curFile, file, StringComparison.OrdinalIgnoreCase) && string.Equals(_curSlide.Fit, _fit, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            string fCopy = file;
+            string fitCopy = _fit;
+            Task.Run(() => PreFittedSlide.Create(fCopy, fitCopy, w, h)).ContinueWith(t =>
+            {
+                var next = t.Result;
+                if (next == null) return;
+                if (IsDisposed || epoch != _slideEpoch) { next.Dispose(); return; }
+                try
+                {
+                    BeginInvoke(new Action(() =>
+                    {
+                        if (IsDisposed || epoch != _slideEpoch) { next.Dispose(); return; }
+                        StopTransTimer();
+                        if (_prevSlide != null) { _prevSlide.Dispose(); _prevSlide = null; }
+                        _prevSlide = _curSlide;
+                        _curSlide = next;
+                        _curFile = fCopy;
+                        _curMediaType = "image";
+                        _transEffect = resolved;
+                        _transProgress = 0.0;
+                        _transStart = DateTime.UtcNow;
+
+                        _transTimer = new Forms.Timer { Interval = 16 };
+                        _transTimer.Tick += (ts, te) =>
+                        {
+                            if (IsDisposed) { StopTransTimer(); return; }
+                            double p = (DateTime.UtcNow - _transStart).TotalMilliseconds / 720.0;
+                            if (p >= 1.0)
+                            {
+                                _transProgress = 1.0;
+                                StopTransTimer();
+                                if (_prevSlide != null) { _prevSlide.Dispose(); _prevSlide = null; }
+                                Invalidate();
+                                Update();
+                                return;
+                            }
+                            _transProgress = p;
+                            Invalidate();
+                            Update();
+                        };
+                        _transTimer.Start();
+                        Invalidate();
+                        Update();
+                        _mpv.Stop();
+                        UpdateScrimLayer();
+                    }));
+                }
+                catch { next.Dispose(); }
+            });
+        }
+
+        private void StopTransTimer()
+        {
+            if (_transTimer != null)
+            {
+                _transTimer.Stop();
+                _transTimer.Dispose();
+                _transTimer = null;
+            }
+        }
+
+        private void ClearSlides()
+        {
+            StopTransTimer();
+            if (_prevSlide != null) { _prevSlide.Dispose(); _prevSlide = null; }
+            if (_curSlide != null) { _curSlide.Dispose(); _curSlide = null; }
+            _transProgress = 1.0;
+        }
+
         protected override void OnPaintBackground(Forms.PaintEventArgs e)
         {
-            if (_img == null && _mpv.IsAlive) return;
+            if (_curSlide != null || (_img == null && _mpv.IsAlive)) return;
             base.OnPaintBackground(e);
         }
 
         protected override void OnPaint(Forms.PaintEventArgs e)
         {
+            if (_curSlide != null)
+            {
+                SlideGdiRenderer.PaintTransition(e.Graphics, ClientSize.Width, ClientSize.Height, _prevSlide, _curSlide, _transEffect, _transProgress);
+                return;
+            }
             if (_img == null)
             {
                 if (!_mpv.IsAlive) e.Graphics.Clear(System.Drawing.Color.Black);
@@ -212,6 +331,8 @@ namespace YxLiveWallpaper
         {
             if (disposing)
             {
+                _slideEpoch++;
+                ClearSlides();
                 ClearImage();
                 if (_scrimForm != null && !_scrimForm.IsDisposed)
                 {
@@ -229,8 +350,14 @@ namespace YxLiveWallpaper
         private readonly List<WallpaperForm> _wins = new List<WallpaperForm>();
         private readonly List<WallpaperForm> _retiringWins = new List<WallpaperForm>();
         private DispatcherTimer _swapTimer;
+        private DispatcherTimer _slideTimer;
+        private AppConfig _slideCfg;
+        private int _slideIndex;
+
+        public event Action<string> SlideChanged;
 
         public bool IsRunning { get { return _wins.Count > 0; } }
+        public int CurrentSlideIndex { get { return _slideIndex; } }
 
         public bool AreVideosReady()
         {
@@ -244,6 +371,28 @@ namespace YxLiveWallpaper
 
         public void Start(AppConfig cfg)
         {
+            StopSlideTimer();
+            if (cfg.WallSlideshowOn)
+            {
+                var slides = cfg.GetValidWallSlides();
+                if (slides.Count == 0)
+                {
+                    Stop();
+                    return;
+                }
+                _slideCfg = cfg;
+                _slideIndex = ((_slideIndex % slides.Count) + slides.Count) % slides.Count;
+                ShowSlideFile(slides[_slideIndex], cfg, animate: _wins.Count > 0);
+                if (slides.Count > 1)
+                {
+                    int sec = Math.Max(2, cfg.WallSlideIntervalSec);
+                    _slideTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(sec) };
+                    _slideTimer.Tick += (s, e) => NextSlide(cfg);
+                    _slideTimer.Start();
+                }
+                return;
+            }
+
             if (string.IsNullOrEmpty(cfg.File) || !File.Exists(cfg.File))
             {
                 Stop();
@@ -332,6 +481,84 @@ namespace YxLiveWallpaper
             }
         }
 
+        public void NextSlide(AppConfig cfg)
+        {
+            if (cfg == null || !cfg.WallSlideshowOn) return;
+            var slides = cfg.GetValidWallSlides();
+            if (slides.Count == 0) return;
+            _slideIndex = (_slideIndex + 1) % slides.Count;
+            ShowSlideFile(slides[_slideIndex], cfg, animate: true);
+            RestartSlideTimer(cfg, slides.Count);
+        }
+
+        public void JumpToSlide(int index, AppConfig cfg)
+        {
+            if (cfg == null) return;
+            var slides = cfg.GetValidWallSlides();
+            if (slides.Count == 0) return;
+            _slideIndex = ((index % slides.Count) + slides.Count) % slides.Count;
+            if (cfg.WallActive && cfg.WallSlideshowOn)
+            {
+                ShowSlideFile(slides[_slideIndex], cfg, animate: _wins.Count > 0);
+                RestartSlideTimer(cfg, slides.Count);
+            }
+        }
+
+        private void RestartSlideTimer(AppConfig cfg, int count)
+        {
+            StopSlideTimer();
+            if (count <= 1 || !cfg.WallSlideshowOn) return;
+            _slideCfg = cfg;
+            _slideTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(Math.Max(2, cfg.WallSlideIntervalSec)) };
+            _slideTimer.Tick += (s, e) => NextSlide(cfg);
+            _slideTimer.Start();
+        }
+
+        private void StopSlideTimer()
+        {
+            if (_slideTimer != null)
+            {
+                _slideTimer.Stop();
+                _slideTimer = null;
+            }
+        }
+
+        private void ShowSlideFile(string slideFile, AppConfig cfg, bool animate)
+        {
+            var screens = Forms.Screen.AllScreens;
+            bool canReuse = _wins.Count == screens.Length;
+            if (canReuse)
+            {
+                for (int i = 0; i < screens.Length; i++)
+                {
+                    if (_wins[i].IsDisposed || !_wins[i].ShowAndAttach()) { canReuse = false; break; }
+                }
+            }
+            if (!canReuse)
+            {
+                FlushRetiring();
+                foreach (var w in _wins) { try { w.Close(); w.Dispose(); } catch { } }
+                _wins.Clear();
+                foreach (var scr in screens)
+                {
+                    var w = new WallpaperForm(scr.Bounds);
+                    _wins.Add(w);
+                    w.SetScrim(cfg.WallScrim);
+                    w.ShowAndAttach();
+                    w.ApplySlide(slideFile, cfg.Fit, cfg.WallSlideEffect, animate: false);
+                }
+            }
+            else
+            {
+                foreach (var w in _wins)
+                {
+                    w.SetScrim(cfg.WallScrim);
+                    w.ApplySlide(slideFile, cfg.Fit, cfg.WallSlideEffect, animate: animate);
+                }
+            }
+            if (SlideChanged != null) SlideChanged(slideFile);
+        }
+
         public void SetScrim(double scrim)
         {
             foreach (var w in _wins)
@@ -362,12 +589,13 @@ namespace YxLiveWallpaper
 
         public void ResumeAfterLock(AppConfig cfg)
         {
-            if (!cfg.WallActive || string.IsNullOrEmpty(cfg.File) || !File.Exists(cfg.File)) return;
+            if (!cfg.WallActive || !cfg.EffectiveWallHasMedia) return;
             Start(cfg);
         }
 
         public void Stop()
         {
+            StopSlideTimer();
             FlushRetiring();
             foreach (var w in _wins)
             {
@@ -426,6 +654,9 @@ namespace YxLiveWallpaper
         private readonly PasswordBox _pinBox = new PasswordBox();
         private readonly TextBlock _msg = new TextBlock();
         private readonly DispatcherTimer _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        private DispatcherTimer _slideTimer;
+        private List<string> _lockSlides;
+        private int _lockSlideIdx;
         private readonly System.Drawing.Rectangle _physBounds;
         private readonly AppConfig _cfg;
         private readonly DateTime _openedAt = DateTime.UtcNow;
@@ -470,7 +701,10 @@ namespace YxLiveWallpaper
                 RenderOptions.SetBitmapScalingMode(_posterImg, BitmapScalingMode.HighQuality);
                 try
                 {
-                    var thumb = Win32.GetThumbnail(cfg.EffectiveLockFile, Math.Max(640, physBounds.Width), Math.Max(360, physBounds.Height));
+                    string posterSrc = (cfg.LockSlideshowOn && cfg.GetValidLockSlides().Count > 0)
+                        ? cfg.GetValidLockSlides()[0]
+                        : cfg.EffectiveLockFile;
+                    var thumb = Win32.GetThumbnail(posterSrc, Math.Max(640, physBounds.Width), Math.Max(360, physBounds.Height));
                     if (thumb != null) _posterImg.Source = thumb;
                 }
                 catch { }
@@ -575,7 +809,29 @@ namespace YxLiveWallpaper
             Loaded += (s, e) =>
             {
                 if (!_overlayOnly && Canvas != null)
-                    Canvas.SetMedia(cfg.EffectiveLockFile, cfg.EffectiveLockMediaType, cfg.EffectiveLockFit, cfg.LockMuted, cfg.LockVolume);
+                {
+                    var slides = cfg.LockSlideshowOn ? cfg.GetValidLockSlides() : new List<string>();
+                    if (slides.Count > 0)
+                    {
+                        _lockSlides = slides;
+                        _lockSlideIdx = 0;
+                        Canvas.SetSlideImage(slides[0], cfg.EffectiveLockFit, "fade");
+                        if (slides.Count > 1)
+                        {
+                            _slideTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(Math.Max(2, cfg.LockSlideIntervalSec)) };
+                            _slideTimer.Tick += (ts, te) =>
+                            {
+                                _lockSlideIdx = (_lockSlideIdx + 1) % _lockSlides.Count;
+                                Canvas.SetSlideImage(_lockSlides[_lockSlideIdx], cfg.EffectiveLockFit, cfg.LockSlideEffect);
+                            };
+                            _slideTimer.Start();
+                        }
+                    }
+                    else
+                    {
+                        Canvas.SetMedia(cfg.EffectiveLockFile, cfg.EffectiveLockMediaType, cfg.EffectiveLockFit, cfg.LockMuted, cfg.LockVolume);
+                    }
+                }
                 UpdateClock();
                 if (cfg.ShowWeather)
                 {
@@ -646,6 +902,7 @@ namespace YxLiveWallpaper
                 else
                 {
                     _timer.Stop();
+                    if (_slideTimer != null) { _slideTimer.Stop(); _slideTimer = null; }
                     if (Canvas != null) Canvas.Dispose();
                 }
             };
@@ -710,13 +967,13 @@ namespace YxLiveWallpaper
 
         public bool Show(AppConfig cfg)
         {
-            string lockFile = cfg.EffectiveLockFile;
-            if (string.IsNullOrEmpty(lockFile) || !File.Exists(lockFile)) return false;
+            if (!cfg.EffectiveLockHasMedia) return false;
             Hide(cfg, resumeWall: false);
             _isUnlocking = false;
             if (Locking != null) Locking();
 
-            bool isVideo = MediaKinds.UsesMpv(lockFile, cfg.EffectiveLockMediaType);
+            bool isSlideshow = cfg.LockSlideshowOn && cfg.GetValidLockSlides().Count > 0;
+            bool isVideo = !isSlideshow && MediaKinds.UsesMpv(cfg.EffectiveLockFile, cfg.EffectiveLockMediaType);
             foreach (var scr in Forms.Screen.AllScreens)
             {
                 var w = new LockScreenWindow(scr.Bounds, cfg, isVideo);
@@ -790,11 +1047,10 @@ namespace YxLiveWallpaper
 
             bool needVideoWait = resumeWall
                 && cfg.WallActive
-                && !string.IsNullOrEmpty(cfg.File)
-                && File.Exists(cfg.File)
+                && cfg.EffectiveWallHasMedia
                 && _wins.Count > 0;
 
-            if (needVideoWait && MediaKinds.UsesMpv(cfg.File, cfg.MediaType))
+            if (needVideoWait && !cfg.WallSlideshowOn && MediaKinds.UsesMpv(cfg.File, cfg.MediaType))
             {
                 _isUnlocking = true;
                 foreach (var bg in _bgs)

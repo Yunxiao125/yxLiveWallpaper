@@ -67,6 +67,14 @@ namespace YxLiveWallpaper
         public string CustomLogoPath { get; set; }
         public string ShortcutVersion { get; set; }
         public bool TrayHidden { get; set; }
+        public bool WallSlideshowOn { get; set; }
+        public List<string> WallSlides { get; set; }
+        public int WallSlideIntervalSec { get; set; }
+        public string WallSlideEffect { get; set; }
+        public bool LockSlideshowOn { get; set; }
+        public List<string> LockSlides { get; set; }
+        public int LockSlideIntervalSec { get; set; }
+        public string LockSlideEffect { get; set; }
         public List<string> Musics { get; set; }
         public double MusicVolume { get; set; }
         public bool MusicOn { get; set; }
@@ -98,6 +106,49 @@ namespace YxLiveWallpaper
             }
         }
 
+        public List<string> GetValidWallSlides()
+        {
+            var res = new List<string>();
+            if (WallSlides == null) return res;
+            foreach (var f in WallSlides)
+            {
+                if (!string.IsNullOrEmpty(f) && System.IO.File.Exists(f)) res.Add(f);
+            }
+            return res;
+        }
+
+        public List<string> GetValidLockSlides()
+        {
+            var res = new List<string>();
+            if (LockSlides == null) return res;
+            foreach (var f in LockSlides)
+            {
+                if (!string.IsNullOrEmpty(f) && System.IO.File.Exists(f)) res.Add(f);
+            }
+            return res;
+        }
+
+        [ScriptIgnore]
+        public bool EffectiveWallHasMedia
+        {
+            get
+            {
+                if (WallSlideshowOn && GetValidWallSlides().Count > 0) return true;
+                return !string.IsNullOrEmpty(File) && System.IO.File.Exists(File);
+            }
+        }
+
+        [ScriptIgnore]
+        public bool EffectiveLockHasMedia
+        {
+            get
+            {
+                if (LockSlideshowOn && GetValidLockSlides().Count > 0) return true;
+                string lf = EffectiveLockFile;
+                return !string.IsNullOrEmpty(lf) && System.IO.File.Exists(lf);
+            }
+        }
+
         public AppConfig()
         {
             File = "";
@@ -107,6 +158,14 @@ namespace YxLiveWallpaper
             Volume = 0.5;
             Autostart = false;
             WallActive = true;
+            WallSlideshowOn = false;
+            WallSlides = new List<string>();
+            WallSlideIntervalSec = 15;
+            WallSlideEffect = "fade";
+            LockSlideshowOn = false;
+            LockSlides = new List<string>();
+            LockSlideIntervalSec = 15;
+            LockSlideEffect = "fade";
             LockFile = "";
             LockMediaType = "";
             LockFit = "cover";
@@ -195,6 +254,12 @@ namespace YxLiveWallpaper
             if (cfg == null) cfg = new AppConfig();
             if (cfg.Musics == null) cfg.Musics = new List<string>();
             if (cfg.History == null) cfg.History = new List<HistoryItem>();
+            if (cfg.WallSlides == null) cfg.WallSlides = new List<string>();
+            if (cfg.LockSlides == null) cfg.LockSlides = new List<string>();
+            if (cfg.WallSlideIntervalSec <= 0) cfg.WallSlideIntervalSec = 15;
+            if (string.IsNullOrEmpty(cfg.WallSlideEffect)) cfg.WallSlideEffect = "fade";
+            if (cfg.LockSlideIntervalSec <= 0) cfg.LockSlideIntervalSec = 15;
+            if (string.IsNullOrEmpty(cfg.LockSlideEffect)) cfg.LockSlideEffect = "fade";
             if (string.IsNullOrEmpty(cfg.Fit)) cfg.Fit = "cover";
             if (double.IsNaN(cfg.WallScrim) || cfg.WallScrim < 0) cfg.WallScrim = 0;
             if (cfg.WallScrim > 0.90) cfg.WallScrim = 0.90;

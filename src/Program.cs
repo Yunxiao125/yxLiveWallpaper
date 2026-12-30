@@ -59,7 +59,7 @@ namespace YxLiveWallpaper
                         bool hidden = args.Any(a => string.Equals(a, "--hidden", StringComparison.OrdinalIgnoreCase));
                         if (!hidden) mainWin.Show();
 
-                        if (cfg.WallActive && !string.IsNullOrEmpty(cfg.File)) wall.Start(cfg);
+                        if (cfg.WallActive && cfg.EffectiveWallHasMedia) wall.Start(cfg);
                         if (cfg.MusicOn && cfg.Musics.Count > 0) music.Apply(cfg);
                         if (cfg.ShowWeather && WeatherHelper.IsStale(cfg)) WeatherHelper.FetchAsync(cfg);
 
@@ -102,7 +102,7 @@ namespace YxLiveWallpaper
                         var idleTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
                         idleTimer.Tick += (s, e) =>
                         {
-                            if (cfg.AutoLockMin <= 0 || !lockMgr.CanAutoTrigger || string.IsNullOrEmpty(cfg.EffectiveLockFile)) return;
+                            if (cfg.AutoLockMin <= 0 || !lockMgr.CanAutoTrigger || !cfg.EffectiveLockHasMedia) return;
                             if (Win32.GetIdleSeconds() >= (uint)(cfg.AutoLockMin * 60)) lockMgr.Show(cfg);
                         };
                         idleTimer.Start();

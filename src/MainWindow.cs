@@ -16,7 +16,7 @@ namespace YxLiveWallpaper
 {
     public class MainWindow : Window
     {
-        public const string AppVersion = "3.4.1";
+        public const string AppVersion = "3.5.0";
         private readonly AppConfig _cfg;
         private readonly WallpaperManager _wall;
         private readonly LockManager _lock;
@@ -44,6 +44,18 @@ namespace YxLiveWallpaper
         private readonly Slider _scrimSlider = new Slider();
         private readonly TextBlock _scrimValText = new TextBlock();
         private readonly List<Button> _scrimBtns = new List<Button>();
+
+        private sealed class SlideshowUiControls
+        {
+            public Button ToggleBtn;
+            public readonly ComboBox EffectBox = new ComboBox();
+            public readonly List<Button> IntervalBtns = new List<Button>();
+            public readonly TextBox CustomSecBox = new TextBox();
+            public readonly TextBlock CountText = new TextBlock();
+            public readonly WrapPanel ThumbPanel = new WrapPanel();
+        }
+        private readonly SlideshowUiControls _wallSlideUi = new SlideshowUiControls();
+        private readonly SlideshowUiControls _lockSlideUi = new SlideshowUiControls();
 
         private readonly TextBlock _lockPathText = new TextBlock();
         private readonly PreviewSlot _lockPreview;
@@ -484,10 +496,13 @@ namespace YxLiveWallpaper
             _pickWallBtn.Click += (s, e) => PickWallpaperMedia();
             var applyBtn = MakeBtn("应用为桌面壁纸", true);
             applyBtn.Click += (s, e) => ApplyWallpaper();
+            _wallSlideUi.ToggleBtn = MakeBtn("🎞️ 壁纸放映", false);
+            _wallSlideUi.ToggleBtn.Click += (s, e) => ToggleSlideshow(false);
             var stopBtn = MakeBtn("停止壁纸", false);
             stopBtn.Click += (s, e) => { _cfg.WallActive = false; ConfigStore.Save(_cfg); _wall.Stop(); Tip("已停止桌面壁纸"); };
             wallTopBtns.Children.Add(_pickWallBtn);
             wallTopBtns.Children.Add(applyBtn);
+            wallTopBtns.Children.Add(_wallSlideUi.ToggleBtn);
             wallTopBtns.Children.Add(stopBtn);
             wallPanel.Children.Add(wallTopBtns);
 
@@ -599,7 +614,9 @@ namespace YxLiveWallpaper
             scrimRow.Children.Add(_scrimValText);
             wallPanel.Children.Add(scrimRow);
 
-            wallPanel.Children.Add(MakeHint("勾选“选择视频后自动转码设为壁纸”后，点击上方选择 MP4 会自动转存至程序同级 wallpapers 目录并应用；遮罩默认 0%。"));
+            wallPanel.Children.Add(BuildSlideshowSubPanel(false));
+
+            wallPanel.Children.Add(MakeHint("勾选“选择视频后自动转码设为壁纸”可自动转存至同级 wallpapers 目录；点「🎞️ 壁纸放映」可上传多张图片按间隔与切入特效轮播；遮罩默认 0%。"));
             stack.Children.Add(MakeCard("桌面壁纸（独立媒体）", wallPanel));
 
             // 2. Dynamic Lock Screen card (separate media + preview + controls)
@@ -609,9 +626,14 @@ namespace YxLiveWallpaper
             _pickLockBtn.Click += (s, e) => PickLockMedia();
             var copyWallBtn = MakeBtn("使用与壁纸相同媒体", false);
             copyWallBtn.Click += (s, e) => CopyWallpaperToLock();
+            _lockSlideUi.ToggleBtn = MakeBtn("🎞️ 锁屏放映", false);
+            _lockSlideUi.ToggleBtn.Click += (s, e) => ToggleSlideshow(true);
             lockMediaBtns.Children.Add(_pickLockBtn);
             lockMediaBtns.Children.Add(copyWallBtn);
+            lockMediaBtns.Children.Add(_lockSlideUi.ToggleBtn);
             lockPanel.Children.Add(lockMediaBtns);
+
+            lockPanel.Children.Add(BuildSlideshowSubPanel(true));
 
             var lockConvRow = new WrapPanel { Margin = new Thickness(0, 8, 0, 0), VerticalAlignment = VerticalAlignment.Center };
             _lockAutoConvCheck.Content = "选择视频后自动转码设为锁屏";
@@ -1223,6 +1245,7 @@ namespace YxLiveWallpaper
             }
             _cfg.File = dlg.FileName;
             _cfg.MediaType = mediaType;
+            _cfg.WallSlideshowOn = false;
             CollectInputs();
             _cfg.WallActive = true;
             RecordHistory("wallpaper", _cfg.File, _cfg.MediaType, _cfg.Fit, _cfg.Muted, _cfg.Volume, _cfg.Autostart);
@@ -1248,6 +1271,7 @@ namespace YxLiveWallpaper
             }
             _cfg.LockFile = dlg.FileName;
             _cfg.LockMediaType = mediaType;
+            _cfg.LockSlideshowOn = false;
             CollectInputs();
             RecordHistory("lock", _cfg.LockFile, _cfg.EffectiveLockMediaType, _cfg.EffectiveLockFit, _cfg.LockMuted, _cfg.LockVolume, _cfg.Autostart);
             ConfigStore.Save(_cfg);
@@ -1258,9 +1282,15 @@ namespace YxLiveWallpaper
 
         private void CopyWallpaperToLock()
         {
+            if (_cfg.WallSlideshowOn && _cfg.GetValidWallSlides().Count > 0)
+            {
+                SyncWallSlidesToLock();
+                return;
+            }
             if (string.IsNullOrEmpty(_cfg.File)) { Tip("请先选择壁纸媒体"); return; }
             _cfg.LockFile = _cfg.File;
             _cfg.LockMediaType = _cfg.MediaType;
+            _cfg.LockSlideshowOn = false;
             _cfg.LockFit = _cfg.Fit;
             _cfg.LockMuted = _cfg.Muted;
             _cfg.LockVolume = _cfg.Volume;
@@ -1352,31 +1382,33 @@ namespace YxLiveWallpaper
 
         private void ApplyWallpaper()
         {
-            if (string.IsNullOrEmpty(_cfg.File) || !File.Exists(_cfg.File)) { Tip("请先选择有效的壁纸视频或图片"); return; }
+            if (!_cfg.EffectiveWallHasMedia) { Tip("请先选择壁纸媒体或添加放映图片"); return; }
             StopAllPreviews(true);
             CollectInputs();
             _cfg.WallActive = true;
-            RecordHistory("wallpaper", _cfg.File, _cfg.MediaType, _cfg.Fit, _cfg.Muted, _cfg.Volume, _cfg.Autostart);
+            if (!_cfg.WallSlideshowOn && !string.IsNullOrEmpty(_cfg.File) && File.Exists(_cfg.File))
+                RecordHistory("wallpaper", _cfg.File, _cfg.MediaType, _cfg.Fit, _cfg.Muted, _cfg.Volume, _cfg.Autostart);
             ConfigStore.Save(_cfg);
             ConfigStore.SetAutostart(_cfg.Autostart);
             _wall.Start(_cfg);
-            SyncHistoryUi();
-            Tip("已应用为桌面壁纸");
+            SyncUiFromConfig();
+            Tip(_cfg.WallSlideshowOn ? ("已应用壁纸放映（共 " + _cfg.GetValidWallSlides().Count + " 张）") : "已应用为桌面壁纸");
         }
 
         private void SaveLockConfig(bool showToast)
         {
-            string lockFile = _cfg.EffectiveLockFile;
-            if (string.IsNullOrEmpty(lockFile) || !File.Exists(lockFile)) { Tip("请先选择有效的锁屏或壁纸媒体"); return; }
+            if (!_cfg.EffectiveLockHasMedia) { Tip("请先选择锁屏媒体或添加锁屏放映图片"); return; }
             StopAllPreviews(true);
             CollectInputs();
-            RecordHistory("lock", lockFile, _cfg.EffectiveLockMediaType, _cfg.EffectiveLockFit, _cfg.LockMuted, _cfg.LockVolume, _cfg.Autostart);
-            SyncHistoryUi();
+            string lockFile = _cfg.EffectiveLockFile;
+            if (!_cfg.LockSlideshowOn && !string.IsNullOrEmpty(lockFile) && File.Exists(lockFile))
+                RecordHistory("lock", lockFile, _cfg.EffectiveLockMediaType, _cfg.EffectiveLockFit, _cfg.LockMuted, _cfg.LockVolume, _cfg.Autostart);
+            SyncUiFromConfig();
             ConfigStore.Save(_cfg);
-            SyncLockTimeUi();
             if (showToast)
             {
-                Tip(_cfg.AutoLockMin > 0 ? ("已设为动态锁屏（" + _cfg.AutoLockMin + " 分钟自动跳转）") : "已设为动态锁屏（永久不自动跳转）");
+                string modePrefix = _cfg.LockSlideshowOn ? "已设为锁屏放映" : "已设为动态锁屏";
+                Tip(_cfg.AutoLockMin > 0 ? (modePrefix + "（" + _cfg.AutoLockMin + " 分钟自动跳转）") : (modePrefix + "（永久不自动跳转）"));
             }
         }
 
@@ -1455,7 +1487,21 @@ namespace YxLiveWallpaper
         private void SyncUiFromConfig()
         {
             _syncingUi = true;
-            _pathText.Text = string.IsNullOrEmpty(_cfg.File) ? "未选择" : _cfg.File;
+            var wallSlides = _cfg.GetValidWallSlides();
+            var lockSlides = _cfg.GetValidLockSlides();
+
+            if (_cfg.WallSlideshowOn && wallSlides.Count > 0)
+            {
+                int wi = ((_wall.CurrentSlideIndex % wallSlides.Count) + wallSlides.Count) % wallSlides.Count;
+                _pathText.Text = string.Format("🎞️ 当前模式：壁纸放映（共 {0} 张 · 每 {1} 秒 · {2}）",
+                    wallSlides.Count, _cfg.WallSlideIntervalSec, GetEffectDisplayName(_cfg.WallSlideEffect));
+                _preview.SetSource(wallSlides[wi], "image");
+            }
+            else
+            {
+                _pathText.Text = string.IsNullOrEmpty(_cfg.File) ? "未选择" : _cfg.File;
+                _preview.SetSource(_cfg.File, _cfg.MediaType);
+            }
             SelectFitItem(_fitBox, _cfg.Fit);
             _mutedCheck.IsChecked = _cfg.Muted;
             _volSlider.Value = _cfg.Volume;
@@ -1465,16 +1511,24 @@ namespace YxLiveWallpaper
             _lockAutoConvCheck.IsChecked = _cfg.LockAutoConvert != false;
             SelectFitItem(_lockConvertFmtBox, string.IsNullOrEmpty(_cfg.LockConvertFormat) ? "webm" : _cfg.LockConvertFormat);
             SyncScrimUi();
-            _preview.SetSource(_cfg.File, _cfg.MediaType);
 
-            string effLock = _cfg.EffectiveLockFile;
-            _lockPathText.Text = string.IsNullOrEmpty(_cfg.LockFile)
-                ? (string.IsNullOrEmpty(_cfg.File) ? "未选择（默认跟随桌面壁纸）" : ("当前跟随壁纸：" + _cfg.File))
-                : ("独立锁屏：" + _cfg.LockFile);
+            if (_cfg.LockSlideshowOn && lockSlides.Count > 0)
+            {
+                _lockPathText.Text = string.Format("🎞️ 当前模式：锁屏放映（共 {0} 张 · 每 {1} 秒 · {2}）",
+                    lockSlides.Count, _cfg.LockSlideIntervalSec, GetEffectDisplayName(_cfg.LockSlideEffect));
+                _lockPreview.SetSource(lockSlides[0], "image");
+            }
+            else
+            {
+                string effLock = _cfg.EffectiveLockFile;
+                _lockPathText.Text = string.IsNullOrEmpty(_cfg.LockFile)
+                    ? (string.IsNullOrEmpty(_cfg.File) ? "未选择（默认跟随桌面壁纸）" : ("当前跟随壁纸：" + _cfg.File))
+                    : ("独立锁屏：" + _cfg.LockFile);
+                _lockPreview.SetSource(effLock, _cfg.EffectiveLockMediaType);
+            }
             SelectFitItem(_lockFitBox, _cfg.EffectiveLockFit);
             _lockMutedCheck.IsChecked = _cfg.LockMuted;
             _lockVolSlider.Value = _cfg.LockVolume;
-            _lockPreview.SetSource(effLock, _cfg.EffectiveLockMediaType);
 
             _pinBox.Password = _cfg.Pin ?? "";
             _lunarCheck.IsChecked = _cfg.ShowLunar;
@@ -1482,6 +1536,8 @@ namespace YxLiveWallpaper
             _cityBox.Text = _cfg.WeatherCity ?? "";
             _weatherPreview.Text = string.IsNullOrEmpty(_cfg.WeatherText) ? "未获取" : _cfg.WeatherText;
             _hotkeyBox.SelectedItem = string.IsNullOrEmpty(_cfg.LockHotkey) ? "Ctrl+Alt+L" : _cfg.LockHotkey;
+            SyncSlideshowUi(false);
+            SyncSlideshowUi(true);
             SyncLockTimeUi();
             SyncMusicUi();
             SyncHistoryUi();
@@ -1590,6 +1646,7 @@ namespace YxLiveWallpaper
                     {
                         _cfg.LockFile = res.OutputPath;
                         _cfg.LockMediaType = outType;
+                        _cfg.LockSlideshowOn = false;
                         RecordHistory("lock", _cfg.LockFile, _cfg.EffectiveLockMediaType, _cfg.EffectiveLockFit, _cfg.LockMuted, _cfg.LockVolume, _cfg.Autostart);
                         ConfigStore.Save(_cfg);
                         SyncUiFromConfig();
@@ -1599,6 +1656,7 @@ namespace YxLiveWallpaper
                     {
                         _cfg.File = res.OutputPath;
                         _cfg.MediaType = outType;
+                        _cfg.WallSlideshowOn = false;
                         _cfg.WallActive = true;
                         RecordHistory("wallpaper", _cfg.File, _cfg.MediaType, _cfg.Fit, _cfg.Muted, _cfg.Volume, _cfg.Autostart);
                         ConfigStore.Save(_cfg);
@@ -1611,6 +1669,408 @@ namespace YxLiveWallpaper
                     Tip((isLock ? "已转码并设为动态锁屏：" : "已转码并设为桌面壁纸：") + res.FileName);
                 }));
             });
+        }
+
+        private static string GetEffectDisplayName(string key)
+        {
+            string norm = TransitionKinds.Normalize(key);
+            foreach (var opt in TransitionKinds.Options)
+            {
+                if (opt[0] == norm) return opt[1];
+            }
+            return "淡入淡出";
+        }
+
+        private Border BuildSlideshowSubPanel(bool isLock)
+        {
+            var ui = isLock ? _lockSlideUi : _wallSlideUi;
+            var box = new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(12, 10, 12, 10),
+                Margin = new Thickness(0, 10, 0, 2),
+            };
+            box.SetResourceReference(Border.BackgroundProperty, "Surface2Brush");
+            box.SetResourceReference(Border.BorderBrushProperty, "BorderBrush");
+
+            var sp = new StackPanel();
+            var topRow = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+            var hdr = new TextBlock
+            {
+                Text = isLock ? "🎞️ 锁屏放映" : "🎞️ 壁纸放映",
+                FontWeight = FontWeights.SemiBold,
+                FontSize = 13,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 10, 0),
+            };
+            hdr.SetResourceReference(TextBlock.ForegroundProperty, "TextStrongBrush");
+            topRow.Children.Add(hdr);
+
+            var addImgsBtn = MakeBtn("🖼 上传放映图片（多选）…", true);
+            addImgsBtn.Padding = new Thickness(11, 5, 11, 5);
+            addImgsBtn.FontSize = 12.5;
+            addImgsBtn.Click += (s, e) => PickSlideshowImages(isLock);
+            topRow.Children.Add(addImgsBtn);
+
+            if (isLock)
+            {
+                var syncBtn = MakeBtn("同步桌面放映图片", false);
+                syncBtn.Padding = new Thickness(11, 5, 11, 5);
+                syncBtn.FontSize = 12.5;
+                syncBtn.Click += (s, e) => SyncWallSlidesToLock();
+                topRow.Children.Add(syncBtn);
+            }
+            else
+            {
+                var nextBtn = MakeBtn("⏭ 立即下一张", false);
+                nextBtn.Padding = new Thickness(11, 5, 11, 5);
+                nextBtn.FontSize = 12.5;
+                nextBtn.Click += (s, e) =>
+                {
+                    if (_cfg.GetValidWallSlides().Count == 0) { Tip("请先上传放映图片"); return; }
+                    if (!_cfg.WallSlideshowOn || !_cfg.WallActive || !_wall.IsRunning)
+                    {
+                        _cfg.WallSlideshowOn = true;
+                        _cfg.WallActive = true;
+                        ConfigStore.Save(_cfg);
+                        _wall.Start(_cfg);
+                    }
+                    _wall.NextSlide(_cfg);
+                    SyncUiFromConfig();
+                };
+                topRow.Children.Add(nextBtn);
+            }
+
+            var clearBtn = MakeBtn("清空图片", false);
+            clearBtn.Padding = new Thickness(11, 5, 11, 5);
+            clearBtn.FontSize = 12.5;
+            clearBtn.Click += (s, e) => ClearSlideshowImages(isLock);
+            topRow.Children.Add(clearBtn);
+
+            ui.CountText.FontSize = 12;
+            ui.CountText.VerticalAlignment = VerticalAlignment.Center;
+            ui.CountText.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
+            topRow.Children.Add(ui.CountText);
+            sp.Children.Add(topRow);
+
+            // Interval & transition row
+            var optRow = new WrapPanel { Margin = new Thickness(0, 8, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            optRow.Children.Add(MakeLabel("切换间隔 "));
+            int[] intPresets = { 5, 10, 15, 30, 60, 300 };
+            foreach (int sec in intPresets)
+            {
+                string label = sec >= 60 ? ((sec / 60) + "分钟") : (sec + "秒");
+                var ib = MakeChip(label);
+                ib.Padding = new Thickness(9, 4, 9, 4);
+                ib.FontSize = 12;
+                ib.Tag = sec;
+                int sVal = sec;
+                ib.Click += (s, e) => SetSlideshowInterval(isLock, sVal);
+                ui.IntervalBtns.Add(ib);
+                optRow.Children.Add(ib);
+            }
+            optRow.Children.Add(MakeLabel("自定义 "));
+            ui.CustomSecBox.Width = 50;
+            ui.CustomSecBox.Padding = new Thickness(5, 3, 5, 3);
+            ui.CustomSecBox.SetResourceReference(TextBox.CaretBrushProperty, "AccentBrush");
+            ui.CustomSecBox.SetResourceReference(TextBox.BackgroundProperty, "SurfaceBrush");
+            ui.CustomSecBox.SetResourceReference(TextBox.ForegroundProperty, "TextStrongBrush");
+            ui.CustomSecBox.SetResourceReference(TextBox.BorderBrushProperty, "BorderBrush");
+            ui.CustomSecBox.LostFocus += (s, e) => ApplyCustomSlideInterval(isLock);
+            ui.CustomSecBox.KeyDown += (s, e) => { if (e.Key == System.Windows.Input.Key.Enter) ApplyCustomSlideInterval(isLock); };
+            optRow.Children.Add(ui.CustomSecBox);
+            var secUnit = MakeLabel("秒   切入效果 ");
+            secUnit.Margin = new Thickness(4, 0, 6, 0);
+            optRow.Children.Add(secUnit);
+
+            ui.EffectBox.Width = 112;
+            foreach (var opt in TransitionKinds.Options)
+            {
+                ui.EffectBox.Items.Add(new ComboBoxItem { Content = opt[1], Tag = opt[0] });
+            }
+            ui.EffectBox.SelectionChanged += (s, e) =>
+            {
+                if (_syncingUi) return;
+                string eff = GetSelectedFit(ui.EffectBox, "fade");
+                if (isLock) _cfg.LockSlideEffect = eff;
+                else _cfg.WallSlideEffect = eff;
+                ConfigStore.Save(_cfg);
+                SyncUiFromConfig();
+                Tip((isLock ? "锁屏" : "壁纸") + "切换效果已设为：" + GetEffectDisplayName(eff));
+            };
+            optRow.Children.Add(ui.EffectBox);
+            sp.Children.Add(optRow);
+
+            var thumbScroll = new ScrollViewer
+            {
+                MaxHeight = 140,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Margin = new Thickness(0, 8, 0, 0),
+            };
+            thumbScroll.Content = ui.ThumbPanel;
+            sp.Children.Add(thumbScroll);
+
+            box.Child = sp;
+            return box;
+        }
+
+        private void ToggleSlideshow(bool isLock)
+        {
+            var slides = isLock ? _cfg.GetValidLockSlides() : _cfg.GetValidWallSlides();
+            bool curOn = isLock ? _cfg.LockSlideshowOn : _cfg.WallSlideshowOn;
+            if (!curOn && slides.Count == 0)
+            {
+                PickSlideshowImages(isLock);
+                return;
+            }
+            bool nextOn = !curOn;
+            if (isLock)
+            {
+                _cfg.LockSlideshowOn = nextOn;
+                ConfigStore.Save(_cfg);
+                SyncUiFromConfig();
+                Tip(nextOn ? ("已开启锁屏放映（共 " + slides.Count + " 张）") : "已切回单媒体动态锁屏");
+            }
+            else
+            {
+                _cfg.WallSlideshowOn = nextOn;
+                if (nextOn) _cfg.WallActive = true;
+                ConfigStore.Save(_cfg);
+                if (_cfg.WallActive) _wall.Start(_cfg);
+                SyncUiFromConfig();
+                Tip(nextOn ? ("已开启壁纸放映（共 " + slides.Count + " 张）") : "已切回单媒体桌面壁纸");
+            }
+        }
+
+        private void PickSlideshowImages(bool isLock)
+        {
+            var dlg = new Microsoft.Win32.OpenFileDialog
+            {
+                Multiselect = true,
+                Title = isLock ? "选择锁屏放映图片（可按住 Ctrl/Shift 多选 10 张左右）" : "选择壁纸放映图片（可按住 Ctrl/Shift 多选 10 张左右）",
+                Filter = "图片文件|*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif|所有文件|*.*"
+            };
+            if (dlg.ShowDialog() != true) return;
+
+            var targetList = isLock ? _cfg.LockSlides : _cfg.WallSlides;
+            int added = 0;
+            foreach (var f in dlg.FileNames)
+            {
+                if (!targetList.Any(x => string.Equals(x, f, StringComparison.OrdinalIgnoreCase)))
+                {
+                    targetList.Add(f);
+                    added++;
+                }
+            }
+            if (targetList.Count == 0) return;
+
+            if (isLock)
+            {
+                _cfg.LockSlideshowOn = true;
+                ConfigStore.Save(_cfg);
+                SyncUiFromConfig();
+                Tip(string.Format("已加入 {0} 张，当前锁屏放映共 {1} 张图片", added, _cfg.GetValidLockSlides().Count));
+            }
+            else
+            {
+                _cfg.WallSlideshowOn = true;
+                _cfg.WallActive = true;
+                ConfigStore.Save(_cfg);
+                _wall.Start(_cfg);
+                SyncUiFromConfig();
+                Tip(string.Format("已加入 {0} 张，壁纸放映已启动（共 {1} 张）", added, _cfg.GetValidWallSlides().Count));
+            }
+        }
+
+        private void SyncWallSlidesToLock()
+        {
+            var wallSlides = _cfg.GetValidWallSlides();
+            if (wallSlides.Count == 0) { Tip("请先在桌面壁纸上传放映图片"); return; }
+            _cfg.LockSlides.Clear();
+            _cfg.LockSlides.AddRange(wallSlides);
+            _cfg.LockSlideIntervalSec = _cfg.WallSlideIntervalSec;
+            _cfg.LockSlideEffect = _cfg.WallSlideEffect;
+            _cfg.LockSlideshowOn = true;
+            ConfigStore.Save(_cfg);
+            SyncUiFromConfig();
+            Tip("已同步桌面放映列表至锁屏（共 " + wallSlides.Count + " 张）");
+        }
+
+        private void ClearSlideshowImages(bool isLock)
+        {
+            if (isLock)
+            {
+                _cfg.LockSlides.Clear();
+                _cfg.LockSlideshowOn = false;
+                ConfigStore.Save(_cfg);
+                SyncUiFromConfig();
+                Tip("已清空锁屏放映图片");
+            }
+            else
+            {
+                _cfg.WallSlides.Clear();
+                _cfg.WallSlideshowOn = false;
+                ConfigStore.Save(_cfg);
+                if (_cfg.WallActive) _wall.Start(_cfg);
+                SyncUiFromConfig();
+                Tip("已清空壁纸放映图片");
+            }
+        }
+
+        private void SetSlideshowInterval(bool isLock, int seconds)
+        {
+            int sec = Math.Max(2, Math.Min(86400, seconds));
+            if (isLock)
+            {
+                _cfg.LockSlideIntervalSec = sec;
+                ConfigStore.Save(_cfg);
+            }
+            else
+            {
+                _cfg.WallSlideIntervalSec = sec;
+                ConfigStore.Save(_cfg);
+                if (_cfg.WallActive && _cfg.WallSlideshowOn) _wall.Start(_cfg);
+            }
+            SyncUiFromConfig();
+            Tip((isLock ? "锁屏" : "壁纸") + "放映间隔已设为 " + sec + " 秒");
+        }
+
+        private void ApplyCustomSlideInterval(bool isLock)
+        {
+            var ui = isLock ? _lockSlideUi : _wallSlideUi;
+            int s;
+            if (int.TryParse((ui.CustomSecBox.Text ?? "").Trim(), out s) && s >= 2)
+                SetSlideshowInterval(isLock, s);
+            else
+                SyncSlideshowUi(isLock);
+        }
+
+        private void SyncSlideshowUi(bool isLock)
+        {
+            bool prev = _syncingUi;
+            _syncingUi = true;
+            var ui = isLock ? _lockSlideUi : _wallSlideUi;
+            bool isOn = isLock ? _cfg.LockSlideshowOn : _cfg.WallSlideshowOn;
+            var rawList = isLock ? _cfg.LockSlides : _cfg.WallSlides;
+            int interval = isLock ? _cfg.LockSlideIntervalSec : _cfg.WallSlideIntervalSec;
+            string effect = isLock ? _cfg.LockSlideEffect : _cfg.WallSlideEffect;
+
+            ui.ToggleBtn.Content = isLock
+                ? (isOn ? "🎞️ 锁屏放映：开启中" : "🎞️ 锁屏放映")
+                : (isOn ? "🎞️ 壁纸放映：开启中" : "🎞️ 壁纸放映");
+            UpdateChipVisual(ui.ToggleBtn, isOn);
+
+            foreach (var b in ui.IntervalBtns) UpdateChipVisual(b, (int)b.Tag == interval);
+            ui.CustomSecBox.Text = interval.ToString();
+            SelectFitItem(ui.EffectBox, TransitionKinds.Normalize(effect));
+
+            int validCnt = isLock ? _cfg.GetValidLockSlides().Count : _cfg.GetValidWallSlides().Count;
+            ui.CountText.Text = validCnt > 0 ? ("共 " + validCnt + " 张（点击缩略图可预览/切换）") : "未上传（推荐一次多选 10 张左右图片）";
+
+            ui.ThumbPanel.Children.Clear();
+            if (rawList.Count == 0)
+            {
+                var hint = MakeHint("暂无放映图片，点击「上传放映图片」可一次性选取多张照片轮播。");
+                hint.Margin = new Thickness(2, 0, 0, 0);
+                ui.ThumbPanel.Children.Add(hint);
+                _syncingUi = prev;
+                return;
+            }
+
+            for (int i = 0; i < rawList.Count; i++)
+            {
+                int idx = i;
+                string f = rawList[i];
+                bool exists = !string.IsNullOrEmpty(f) && File.Exists(f);
+                var tile = new Grid
+                {
+                    Width = 88,
+                    Height = 52,
+                    Margin = new Thickness(0, 0, 8, 6),
+                    ToolTip = f,
+                    Cursor = System.Windows.Input.Cursors.Hand,
+                };
+                var bd = new Border
+                {
+                    CornerRadius = new CornerRadius(6),
+                    BorderThickness = new Thickness(1),
+                    Background = Brushes.Black,
+                    ClipToBounds = true,
+                };
+                bd.SetResourceReference(Border.BorderBrushProperty, "BorderBrush");
+                if (exists)
+                {
+                    var img = new Image { Stretch = Stretch.UniformToFill };
+                    bd.Child = img;
+                    Task.Run(() => Win32.GetThumbnail(f, 176, 104)).ContinueWith(t =>
+                    {
+                        if (t.Result != null) Dispatcher.BeginInvoke(new Action(() => img.Source = t.Result));
+                    });
+                    tile.MouseLeftButtonDown += (s, e) =>
+                    {
+                        if (isLock) _lockPreview.SetSource(f, "image");
+                        else
+                        {
+                            _preview.SetSource(f, "image");
+                            if (_cfg.WallSlideshowOn && _cfg.WallActive) _wall.JumpToSlide(idx, _cfg);
+                        }
+                    };
+                }
+                else
+                {
+                    var miss = new TextBlock { Text = "丢失", FontSize = 11, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+                    miss.SetResourceReference(TextBlock.ForegroundProperty, "DimBrush");
+                    bd.Child = miss;
+                }
+                tile.Children.Add(bd);
+
+                var badge = new Border
+                {
+                    Background = new SolidColorBrush(Color.FromArgb(165, 0, 0, 0)),
+                    CornerRadius = new CornerRadius(4),
+                    Padding = new Thickness(4, 0, 4, 0),
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    VerticalAlignment = VerticalAlignment.Bottom,
+                    Margin = new Thickness(3),
+                    IsHitTestVisible = false,
+                    Child = new TextBlock { Text = (i + 1).ToString(), FontSize = 10, Foreground = Brushes.White },
+                };
+                tile.Children.Add(badge);
+
+                var rm = new Button
+                {
+                    Content = "×",
+                    Width = 18,
+                    Height = 18,
+                    FontSize = 11,
+                    Padding = new Thickness(0),
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    VerticalAlignment = VerticalAlignment.Top,
+                    Margin = new Thickness(2),
+                    Background = new SolidColorBrush(Color.FromArgb(185, 20, 24, 32)),
+                    Foreground = Brushes.White,
+                    BorderBrush = new SolidColorBrush(Color.FromArgb(120, 255, 255, 255)),
+                    Template = MakePillTemplate(9),
+                    Cursor = System.Windows.Input.Cursors.Hand,
+                };
+                rm.Click += (s, e) =>
+                {
+                    e.Handled = true;
+                    rawList.RemoveAt(idx);
+                    if (rawList.Count == 0)
+                    {
+                        if (isLock) _cfg.LockSlideshowOn = false;
+                        else _cfg.WallSlideshowOn = false;
+                    }
+                    ConfigStore.Save(_cfg);
+                    if (!isLock && _cfg.WallActive) _wall.Start(_cfg);
+                    SyncUiFromConfig();
+                };
+                tile.Children.Add(rm);
+                ui.ThumbPanel.Children.Add(tile);
+            }
+            _syncingUi = prev;
         }
 
         private void SyncLockTimeUi()
@@ -1803,6 +2263,7 @@ namespace YxLiveWallpaper
                 {
                     _cfg.File = h.File;
                     _cfg.MediaType = MediaKinds.Detect(h.File);
+                    _cfg.WallSlideshowOn = false;
                     _cfg.Fit = h.Fit;
                     _cfg.Muted = h.Muted;
                     _cfg.Volume = h.Volume;
@@ -1820,6 +2281,7 @@ namespace YxLiveWallpaper
                 {
                     _cfg.LockFile = h.File;
                     _cfg.LockMediaType = MediaKinds.Detect(h.File);
+                    _cfg.LockSlideshowOn = false;
                     _cfg.LockFit = h.Fit;
                     _cfg.LockMuted = h.Muted;
                     _cfg.LockVolume = h.Volume;
